@@ -276,6 +276,59 @@ TEST_CASE("A64 cache discovery and stage-one address probes", "[a64][system]") {
     REQUIRE(env.sys.par_el1 == 0x81f);
 }
 
+TEST_CASE("A64 EL1 feature discovery for the user commpage", "[a64][system]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    // The feature-register reads in the guest's commpage_populate, all targeting x0.
+    struct Probe {
+        u32 opcode;
+        u64 value;
+    };
+    constexpr Probe probes[] = {
+        {0xd5380400, 0x11},       // PFR0: EL0/EL1, FP and AdvSIMD
+        {0xd5380420, 0},          // PFR1
+        {0xd5380440, 0},          // PFR2
+        {0xd5380480, 0},          // ZFR0
+        {0xd5380600, 0x11120},    // ISAR0: cryptography and CRC
+        {0xd5380620, 0},          // ISAR1 with PAuth disabled
+        {0xd5380640, 0},          // ISAR2
+        {0xd5380700, 0x0f000025}, // MMFR0: 4 KiB, 16-bit ASIDs, 48-bit PA
+        {0xd5380720, 1u << 20},   // MMFR1: PAN
+        {0xd5380740, 0},          // MMFR2
+    };
+    for (const auto& probe : probes) env.code_mem.push_back(probe.opcode);
+    env.code_mem.push_back(0xd5180400); // MSR to read-only PFR0
+    env.code_mem.push_back(0x14000000);
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    env.sys.vbar_el1 = 0x800;
+    A64::Jit jit(config);
+    jit.SetPstate(5);
+    const auto step = [&] {
+        env.ticks_left = 1;
+        jit.Step();
+    };
+    u64 pc = 0;
+    for (const auto& probe : probes) {
+        jit.SetRegister(0, ~u64{0});
+        step();
+        pc += 4;
+        REQUIRE(jit.GetPC() == pc);
+        REQUIRE(jit.GetRegister(0) == probe.value);
+    }
+    step();
+    REQUIRE(jit.GetPC() == 0xa00);
+    REQUIRE(env.sys.elr_el1 == pc);
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+    jit.SetPC(0);
+    jit.SetPstate(0);
+    step();
+    REQUIRE(jit.GetPC() == 0xc00);
+    REQUIRE(env.sys.elr_el1 == 0);
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+}
+
 TEST_CASE("A64 system cache maintenance and translated instructions", "[a64][system]") {
     using namespace Dynarmic;
     SystemTestEnv env;

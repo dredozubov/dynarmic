@@ -242,6 +242,9 @@ struct UserConfig {
     /// software CPU with separate 32 KiB L1s and one unified 512 KiB L2,
     /// eight ways and 64-byte lines. Index CCSIDR by the CSSELR level and InD.
     std::uint32_t midr_el1 = 0x000f0000;
+    /// Stage-one address translation provided by the system memory callbacks.
+    /// Default: 48-bit PA, 16-bit ASIDs and a 4 KiB translation granule.
+    std::uint64_t id_aa64mmfr0_el1 = (0xfu << 24) | (2u << 4) | 5u;
     std::uint32_t clidr_el1 = (2u << 27) | (2u << 24) | (2u << 21) | (4u << 3) | 3u;
     std::array<std::uint32_t, 16> ccsidr_el1{
         (63u << 13) | (7u << 3) | 2u, (63u << 13) | (7u << 3) | 2u,

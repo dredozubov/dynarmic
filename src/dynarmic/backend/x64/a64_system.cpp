@@ -228,13 +228,42 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
                              (read && encoding == Encoding(3, 3, 13, 0, 3));
     if (!privileged && !user_access) return undefined();
     u64 result = 0;
+    // The AArch64 feature ID registers are read-only at EL1. Kernels query
+    // whole groups, including ID registers for optional extensions they lack.
+    if ((encoding & ~31u) == Encoding(3, 0, 0, 4, 0)) {
+        if (!read) return undefined();
+        switch (encoding) {
+        case Encoding(3, 0, 0, 4, 0): // ID_AA64PFR0_EL1: AArch64 EL0/1 with FP and AdvSIMD
+            result = 0x11;
+            break;
+        case Encoding(3, 0, 0, 6, 0): // ID_AA64ISAR0_EL1: AES/PMULL, SHA1, SHA256, CRC32
+            result = (2u << 4) | (1u << 8) | (1u << 12) | (1u << 16);
+            break;
+        case Encoding(3, 0, 0, 6, 1): // ID_AA64ISAR1_EL1: implementation-defined PAuth
+            result = pauth ? ((5u << 8) | (1u << 28)) : 0;
+            break;
+        case Encoding(3, 0, 0, 7, 0): // ID_AA64MMFR0_EL1
+            result = config.id_aa64mmfr0_el1;
+            break;
+        case Encoding(3, 0, 0, 7, 1): // ID_AA64MMFR1_EL1: FEAT_PAN
+            result = 1u << 20;
+            break;
+        case Encoding(3, 0, 0, 4, 1): // ID_AA64PFR1_EL1
+        case Encoding(3, 0, 0, 4, 2): // ID_AA64PFR2_EL1
+        case Encoding(3, 0, 0, 4, 4): // ID_AA64ZFR0_EL1
+        case Encoding(3, 0, 0, 5, 0): // ID_AA64DFR0_EL1
+        case Encoding(3, 0, 0, 6, 2): // ID_AA64ISAR2_EL1
+        case Encoding(3, 0, 0, 7, 2): // ID_AA64MMFR2_EL1
+            break;
+        default: return undefined();
+        }
+        if (rt != 31) reg[rt] = result;
+        return;
+    }
     switch (encoding) {
     case Encoding(3, 0, 0, 0, 0): // MIDR_EL1
         if (!read) return undefined();
         result = config.midr_el1;
-        break;
-    case Encoding(3, 0, 0, 5, 0): // ID_AA64DFR0_EL1: no external debug or PMU.
-        if (!read) return undefined();
         break;
     case Encoding(3, 2, 0, 0, 0): // CSSELR_EL1
         result = system->csselr_el1;
@@ -259,10 +288,6 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
     case Encoding(3, 0, 14, 1, 0): // CNTKCTL_EL1
         result = system->cntkctl_el1;
         if (!read) system->cntkctl_el1 = static_cast<u32>(source) & 0x203ffu; // EVNTIS and bits [9:0]
-        break;
-    case Encoding(3, 0, 0, 6, 1): // ID_AA64ISAR1_EL1
-        if (!read) return undefined();
-        result = pauth ? ((5u << 8) | (1u << 28)) : 0;
         break;
     case Encoding(3, 0, 4, 2, 2): // CurrentEL
         if (!read) return undefined();
