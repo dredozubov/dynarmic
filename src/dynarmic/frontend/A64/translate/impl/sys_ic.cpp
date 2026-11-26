@@ -8,6 +8,7 @@
 namespace Dynarmic::A64 {
 
 bool TranslatorVisitor::IC_IALLU() {
+    if (options.system) return SystemInstruction(0xd508751f);
     ir.InstructionCacheOperationRaised(InstructionCacheOperation::InvalidateAllToPoU, ir.Imm64(0));
     ir.SetPC(ir.Imm64(ir.current_location->PC() + 4));
     ir.SetTerm(IR::Term::CheckHalt{IR::Term::ReturnToDispatch{}});
@@ -15,6 +16,7 @@ bool TranslatorVisitor::IC_IALLU() {
 }
 
 bool TranslatorVisitor::IC_IALLUIS() {
+    if (options.system) return SystemInstruction(0xd508711f);
     ir.InstructionCacheOperationRaised(InstructionCacheOperation::InvalidateAllToPoUInnerSharable, ir.Imm64(0));
     ir.SetPC(ir.Imm64(ir.current_location->PC() + 4));
     ir.SetTerm(IR::Term::CheckHalt{IR::Term::ReturnToDispatch{}});
@@ -22,6 +24,7 @@ bool TranslatorVisitor::IC_IALLUIS() {
 }
 
 bool TranslatorVisitor::IC_IVAU(Reg Rt) {
+    if (options.system) return SystemInstruction(0xd50b7520 | static_cast<u32>(Rt));
     ir.InstructionCacheOperationRaised(InstructionCacheOperation::InvalidateByVAToPoU, X(64, Rt));
     ir.SetPC(ir.Imm64(ir.current_location->PC() + 4));
     ir.SetTerm(IR::Term::CheckHalt{IR::Term::ReturnToDispatch{}});

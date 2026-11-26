@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: 0BSD
 #include "dynarmic/backend/x64/a64_jitstate.h"
+#include "dynarmic/common/atomic.h"
 #include "dynarmic/interface/A64/config.h"
+#include "dynarmic/interface/halt_reason.h"
 
 namespace Dynarmic::Backend::X64 {
 namespace {
@@ -37,9 +39,16 @@ u64* StoredRegister(A64::SystemRegisters& sys, u32 encoding) {
 }
 } // namespace
 
+void A64JitState::InvalidateSystemCode() {
+    // VA-keyed blocks may only be reclaimed after leaving generated code.
+    system_flush_pending = true;
+    Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
+}
+
 void A64JitState::SetPstate(u32 value) {
     cpsr_nzcv = NZCV::ToX64(value);
     if (!system) return;
+    if (((value ^ pstate_control) & 4) && (system->sctlr_el1 & 1)) InvalidateSystemCode();
     if ((value ^ pstate_control) & 1) {
         if (pstate_control & 1) {
             system->sp_el1 = sp;
@@ -64,7 +73,7 @@ void A64JitState::TakeSynchronousException(u64 return_pc, u32 syndrome) {
     exclusive_state = 0;
 }
 
-void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction) {
+void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A64::UserConfig& config) {
     pc = instruction_pc + 4;
     const bool privileged = (pstate_control & 4) != 0;
     const auto undefined = [&] { TakeSynchronousException(instruction_pc, esr_il); };
@@ -89,7 +98,8 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction) {
     if ((instruction & 0xfff8f01f) == 0xd500401f) { // MSR (immediate)
         const u32 field = ((instruction >> 16) & 7) << 3 | ((instruction >> 5) & 7);
         const u32 imm = (instruction >> 8) & 15;
-        if (!privileged) return undefined();
+        const bool user_daif = (field == 30 || field == 31) && (system->sctlr_el1 & (1u << 9));
+        if (!privileged && !user_daif) return undefined();
         u32 state = GetPstate();
         switch (field) {
         case 5:  // SPSel
@@ -112,11 +122,50 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction) {
     const u32 encoding = (instruction >> 5) & 0xffff;
     const u32 rt = instruction & 31;
     const u64 source = rt == 31 ? 0 : reg[rt];
-    const bool user_access = encoding == Encoding(3, 3, 13, 0, 2) ||
+    if ((instruction & 0xfff80000) == 0xd5080000) { // SYS
+        // VMALLE1, ASIDE1 and the VA / last-level forms, local or inner-shareable.
+        // A single PE can legally evict the entire translation cache for each.
+        if (((instruction >> 12) & 0x7f) == 8) {
+            const u32 crm = (instruction >> 8) & 15;
+            const u32 op2 = (instruction >> 5) & 7;
+            if (!privileged || (crm != 3 && crm != 7) || op2 == 4 || op2 == 6 ||
+                (op2 == 0 && rt != 31)) return undefined();
+            ++system->translation_generation;
+            InvalidateSystemCode();
+            return;
+        }
+        if ((instruction & ~31u) == 0xd50b7420) { // DC ZVA
+            if ((config.dczid_el0 & 16) || (!privileged && !(system->sctlr_el1 & (1u << 14))))
+                return undefined();
+            const u64 bytes = 4ULL << (config.dczid_el0 & 15);
+            const u64 base = source & ~(bytes - 1);
+            for (u64 offset = 0; offset < bytes; offset += 4) {
+                config.callbacks->MemoryWrite32(base + offset, 0);
+                if (system->data_abort) {
+                    pc = instruction_pc;
+                    break;
+                }
+            }
+            return;
+        }
+        if ((instruction & ~31u) == 0xd50b7520 || instruction == 0xd508751f || instruction == 0xd508711f) {
+            const bool by_va = (instruction & ~31u) == 0xd50b7520;
+            if (!privileged && !(by_va && (system->sctlr_el1 & (1u << 26)))) return undefined();
+            InvalidateSystemCode();
+            return;
+        }
+        return undefined();
+    }
+    const bool user_access = (encoding == Encoding(3, 3, 4, 2, 1) && (system->sctlr_el1 & (1u << 9))) ||
+                             encoding == Encoding(3, 3, 13, 0, 2) ||
                              (read && encoding == Encoding(3, 3, 13, 0, 3));
     if (!privileged && !user_access) return undefined();
     u64 result = 0;
     switch (encoding) {
+    case Encoding(3, 0, 0, 6, 1): // ID_AA64ISAR1_EL1
+        if (!read) return undefined();
+        result = pauth ? ((5u << 8) | (1u << 28)) : 0;
+        break;
     case Encoding(3, 0, 4, 2, 2): // CurrentEL
         if (!read) return undefined();
         result = pstate_control & 0xc;
@@ -142,6 +191,11 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction) {
         if (!read) {
             *slot = slot == &system->vbar_el1 ? source & ~u64{0x7ff} : source;
             if (pauth && slot == &system->sctlr_el1) pauth->sctlr = source;
+            if (result != *slot && (slot == &system->sctlr_el1 || slot == &system->tcr_el1 ||
+                slot == &system->ttbr0_el1 || slot == &system->ttbr1_el1 || slot == &system->mair_el1)) {
+                ++system->translation_generation;
+                InvalidateSystemCode();
+            }
         }
     }
     }

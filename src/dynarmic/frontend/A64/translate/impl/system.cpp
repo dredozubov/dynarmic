@@ -119,6 +119,12 @@ bool TranslatorVisitor::SystemInstruction(u32 instruction) {
     return false;
 }
 
+bool TranslatorVisitor::SYS(Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3> op2, Reg Rt) {
+    if (!options.system) return InterpretThisInstruction();
+    const u32 fields = concatenate(op1, CRn, CRm, op2).ZeroExtend<u32>();
+    return SystemInstruction(0xd5080000 | (fields << 5) | static_cast<u32>(Rt));
+}
+
 bool TranslatorVisitor::ERET() {
     return options.system ? SystemInstruction(0xd69f03e0) : InterpretThisInstruction();
 }
@@ -165,6 +171,7 @@ bool TranslatorVisitor::MRS(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3
     };
     switch (sys_reg) {
     case SystemRegisterEncoding::ID_AA64ISAR1_EL1:
+        if (options.system) return system_read();
         if (!options.pauth) return InterpretThisInstruction();
         // API=5 (IMPDEF with FPACCOMBINE), GPI=1.
         X(64, Rt, ir.Imm64((5ULL << 8) | (1ULL << 28)));

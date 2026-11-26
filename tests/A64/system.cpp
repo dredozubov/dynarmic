@@ -99,3 +99,40 @@ TEST_CASE("A64 EL1 synchronous vectors and banked stack pointers", "[a64][system
     REQUIRE(env.sys.elr_el1 == 0x108);
     REQUIRE(env.sys.esr_el1 == 0x02000000);
 }
+
+TEST_CASE("A64 system cache maintenance and translated instructions", "[a64][system]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    env.code_mem = {0xd50b7424, 0xd508831f, 0xd50b7523, 0xd2800020, 0x14000000};
+    // DC ZVA,x4; TLBI VMALLE1IS; IC IVAU,x3; MOV x0,#1; B .
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    config.dczid_el0 = 4; // 64-byte lines
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    const auto step_at = [&](u64 pc) {
+        env.ticks_left = 1;
+        jit.SetPC(pc);
+        return jit.Step();
+    };
+    constexpr u64 line = 0x8100;
+    for (u64 i = line - 1; i <= line + 64; ++i) env.MemoryWrite8(i, 0xcc);
+    jit.SetRegister(4, line + 61);
+    step_at(0);
+    REQUIRE(env.MemoryRead8(line - 1) == 0xcc);
+    for (u64 i = line; i < line + 64; ++i) REQUIRE(env.MemoryRead8(i) == 0);
+    REQUIRE(env.MemoryRead8(line + 64) == 0xcc);
+    const auto old_generation = env.sys.translation_generation;
+    REQUIRE(Has(step_at(4), HaltReason::CacheInvalidation));
+    REQUIRE(env.sys.translation_generation != old_generation);
+
+    step_at(12);
+    REQUIRE(jit.GetRegister(0) == 1);
+    env.code_mem[3] = 0xd2800040; // MOV x0,#2
+    jit.SetRegister(3, 12);
+    REQUIRE(Has(step_at(8), HaltReason::CacheInvalidation));
+    step_at(12);
+    REQUIRE(jit.GetRegister(0) == 2);
+}

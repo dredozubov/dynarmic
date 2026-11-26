@@ -29,6 +29,7 @@ bool TranslatorVisitor::DC_CISW(Reg Rt) {
 }
 
 bool TranslatorVisitor::DC_ZVA(Reg Rt) {
+    if (options.system) return SystemInstruction(0xd50b7420 | static_cast<u32>(Rt));
     return DataCacheInstruction(*this, DataCacheOperation::ZeroByVA, Rt);
 }
 

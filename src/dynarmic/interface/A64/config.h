@@ -160,6 +160,8 @@ struct SystemRegisters {
     // halts with MemoryAbort. The JIT supplies the precise faulting PC.
     struct Abort { std::uint64_t address; std::uint32_t syndrome; };
     std::optional<Abort> data_abort;
+    /// Changes whenever cached VA translations must be discarded by the MMU.
+    std::uint64_t translation_generation = 1;
 };
 
 struct UserConfig {

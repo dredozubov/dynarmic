@@ -247,6 +247,10 @@ public:
 
     HaltReason DeliverAbort(HaltReason hr) {
         auto* sys = jit_state.system;
+        if (sys && Has(hr, HaltReason::PointerAuthenticationFault) && jit_state.pauth) {
+            jit_state.TakeSynchronousException(jit_state.pc, static_cast<u32>(jit_state.pauth->esr_el1));
+            return hr & ~HaltReason::PointerAuthenticationFault;
+        }
         if (sys && Has(hr, HaltReason::MemoryAbort) && sys->data_abort) {
             const auto fault = *sys->data_abort;
             sys->data_abort.reset();
@@ -757,6 +761,10 @@ private:
 
             ClearHalt(HaltReason::CacheInvalidation);
 
+            if (jit_state.system_flush_pending) {
+                invalidate_entire_cache = true;
+                jit_state.system_flush_pending = false;
+            }
             if (!invalidate_entire_cache && invalid_cache_ranges.empty()) {
                 return;
             }

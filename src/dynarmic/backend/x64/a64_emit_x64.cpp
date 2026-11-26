@@ -2681,7 +2681,10 @@ void A64EmitX64::EmitA64SystemInstruction(A64EmitContext& ctx, IR::Inst* inst) {
     code.lea(code.ABI_PARAM1, code.ptr[code.r15 - A64JitState::kR15Bias]);
     code.mov(code.ABI_PARAM2, pc);
     code.mov(code.ABI_PARAM3.cvt32(), instruction);
-    code.CallFunction(+[](A64JitState* state, u64 pc, u32 op) { state->SystemInstruction(pc, op); });
+    code.mov(code.ABI_PARAM4, reinterpret_cast<u64>(&conf));
+    code.CallFunction(+[](A64JitState* state, u64 pc, u32 op, const A64::UserConfig* config) {
+        state->SystemInstruction(pc, op, *config);
+    });
     EmitPinnedLoad();
 }
 
