@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 #include <algorithm>
 #include <initializer_list>
+#include <cstring>
 
 #include <catch2/catch_test_macros.hpp>
 #include "A64/testenv.h"
@@ -135,4 +136,91 @@ TEST_CASE("A64 system cache maintenance and translated instructions", "[a64][sys
     REQUIRE(Has(step_at(8), HaltReason::CacheInvalidation));
     step_at(12);
     REQUIRE(jit.GetRegister(0) == 2);
+}
+
+namespace {
+class TlbTestEnv : public SystemTestEnv {
+public:
+    Dynarmic::A64::SystemTlb tlb;
+    std::array<u8, 4096> data{};
+    unsigned reads = 0, writes = 0, fetches = 0;
+
+    std::optional<u32> MemoryReadCode(u64 va) override {
+        ++fetches;
+        if (va < 4096)
+            tlb.Fill(va, Dynarmic::A64::MemoryPermission::Execute, reinterpret_cast<u8*>(code_mem.data()));
+        return A64TestEnv::MemoryReadCode(va);
+    }
+
+    u64 MemoryRead64(u64 va) override {
+        ++reads;
+        if ((va & 4095) > 4088) return 0xaabb; // Split access must take the callback.
+        if (va == user_page && (cpu->GetPstate() & 0x400004) == 0x400004)
+            return SystemTestEnv::MemoryRead64(va);
+        tlb.Fill(va, Dynarmic::A64::MemoryPermission::Read, data.data());
+        u64 value;
+        std::memcpy(&value, data.data() + (va & 4095), sizeof(value));
+        return value;
+    }
+
+    void MemoryWrite64(u64 va, u64 value) override {
+        ++writes;
+        tlb.Fill(va, Dynarmic::A64::MemoryPermission::Write, data.data());
+        std::memcpy(data.data() + (va & 4095), &value, sizeof(value));
+    }
+};
+}
+
+TEST_CASE("A64 x64 TLB hits use the current EL, access kind, PAN and generation", "[a64][system]") {
+    using namespace Dynarmic;
+    TlbTestEnv env;
+    env.code_mem.resize(1024, 0x14000000);
+    env.code_mem[0] = 0xf9400020; // LDR x0,[x1]
+    env.code_mem[1] = 0xf9000022; // STR x2,[x1]
+    env.code_mem[2] = 0xd508831f; // TLBI VMALLE1IS
+    env.code_mem[3] = 0xd500419f; // MSR PAN,#1
+    env.sys.tlb = &env.tlb;
+    env.sys.sctlr_el1 = 1;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    const auto step = [&](u64 pc) {
+        jit.SetPC(pc);
+        env.ticks_left = 1;
+        jit.Step();
+    };
+    jit.SetRegister(1, env.user_page);
+    jit.SetRegister(2, 0xfeed);
+    step(0);
+    step(4);
+    jit.SetRegister(2, 0xabcd);
+    step(4);
+    step(0);
+    REQUIRE(jit.GetRegister(0) == 0xabcd);
+    REQUIRE(env.reads == 1);
+    REQUIRE(env.writes == 1);
+    REQUIRE(env.fetches == 1);
+    jit.SetRegister(1, env.user_page + 4095);
+    step(0);
+    REQUIRE(jit.GetRegister(0) == 0xaabb);
+    REQUIRE(env.reads == 2);
+    jit.SetRegister(1, env.user_page);
+    step(8);
+    step(0);
+    REQUIRE(env.reads == 3);
+    REQUIRE(env.fetches == 2);
+    step(12);
+    step(0);
+    REQUIRE(env.reads == 4);
+    REQUIRE(env.sys.far_el1 == env.user_page);
+    REQUIRE(env.sys.esr_el1 == 0x9600000f);
+    jit.SetPstate(0);
+    step(0);
+    step(4);
+    REQUIRE(env.reads == 5);
+    REQUIRE(env.writes == 2);
+    REQUIRE(env.fetches == 3);
 }

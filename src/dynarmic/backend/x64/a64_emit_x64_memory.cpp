@@ -111,6 +111,20 @@ void A64EmitX64::GenMemory128Accessors() {
 }
 
 void A64EmitX64::GenFastmemFallbacks() {
+    if (HasSystemTlb(conf)) {
+        ASSERT(!conf.fastmem_pointer && !conf.page_table && !conf.shared_translations);
+        code.align();
+        system_fetch = code.getCurr<decltype(system_fetch)>();
+        Xbyak::Label miss;
+        const auto& view = conf.system->tlb->active[static_cast<size_t>(A64::MemoryPermission::Execute)];
+        const auto address = EmitSystemTlbProbe(code, view, 32, false, miss,
+                                                code.ABI_PARAM1, rax, r10, r11);
+        code.lea(rax, ptr[address]);
+        code.ret();
+        code.L(miss);
+        code.xor_(eax, eax);
+        code.ret();
+    }
     const std::initializer_list<int> idxes{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     const std::array<std::pair<size_t, ArgCallback>, 4> read_callbacks{{
         {8, Devirtualize<&A64::UserCallbacks::MemoryRead8>(conf.callbacks)},

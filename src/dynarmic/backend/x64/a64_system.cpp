@@ -41,6 +41,7 @@ u64* StoredRegister(A64::SystemRegisters& sys, u32 encoding) {
 
 void A64JitState::InvalidateSystemCode() {
     // VA-keyed blocks may only be reclaimed after leaving generated code.
+    if (system->tlb) system->tlb->Select(system->translation_generation, pstate_control);
     system_flush_pending = true;
     Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
 }
@@ -59,6 +60,7 @@ void A64JitState::SetPstate(u32 value) {
         }
     }
     pstate_control = value & (daif | pan | il | 0xf);
+    if (system->tlb) system->tlb->Select(system->translation_generation, pstate_control);
 }
 
 void A64JitState::TakeSynchronousException(u64 return_pc, u32 syndrome) {

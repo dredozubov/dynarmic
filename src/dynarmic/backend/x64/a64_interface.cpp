@@ -668,7 +668,16 @@ private:
             clock_gettime(CLOCK_MONOTONIC, &t0);
 
             // JIT Compile (unlocked when shared): MemoryReadCode must not need the shared mutex.
-            const auto get_code = [this](u64 vaddr) { return conf.callbacks->MemoryReadCode(vaddr); };
+            const auto get_code = [this](u64 vaddr) -> std::optional<u32> {
+                if (emitter.system_fetch) {
+                    if (const auto* address = emitter.system_fetch(vaddr)) {
+                        u32 instruction;
+                        std::memcpy(&instruction, address, sizeof(instruction));
+                        return instruction;
+                    }
+                }
+                return conf.callbacks->MemoryReadCode(vaddr);
+            };
             // x86Sim: hand-written objc_msgSend probe (no IR translate / no CallSVC).
             if (conf.inline_objc_msgsend != 0) {
                 const A64::LocationDescriptor want{current_location};

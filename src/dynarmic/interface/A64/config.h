@@ -12,6 +12,7 @@
 #include <optional>
 
 #include "dynarmic/interface/optimization_flags.h"
+#include "dynarmic/interface/A64/system_tlb.h"
 
 namespace Dynarmic {
 class ExclusiveMonitor;
@@ -162,6 +163,9 @@ struct SystemRegisters {
     std::optional<Abort> data_abort;
     /// Changes whenever cached VA translations must be discarded by the MMU.
     std::uint64_t translation_generation = 1;
+    /// Optional per-vCPU RAM page cache. Set at Jit construction; keep it and
+    /// its backing memory alive for the lifetime of the private translation cache.
+    SystemTlb* tlb = nullptr;
 };
 
 struct UserConfig {

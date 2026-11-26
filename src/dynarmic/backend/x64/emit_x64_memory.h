@@ -69,11 +69,41 @@ void EmitDetectMisalignedVAddr(BlockOfCode& code, EmitContext& ctx, size_t bitsi
     });
 }
 
+inline bool HasSystemTlb(const A32::UserConfig&) { return false; }
+inline bool HasSystemTlb(const A64::UserConfig& conf) { return conf.system && conf.system->tlb; }
+
+// Shared by inline loads/stores and the instruction fetch probe. On hit the
+// returned expression addresses one validated RAM page; any split access misses.
+[[maybe_unused]] inline Xbyak::RegExp EmitSystemTlbProbe(
+        BlockOfCode& code, const A64::SystemTlb::View& view, size_t bitsize, bool ordered,
+        Xbyak::Label& miss, Xbyak::Reg64 va, Xbyak::Reg64 base, Xbyak::Reg64 slot, Xbyak::Reg64 tag) {
+    using Tlb = A64::SystemTlb;
+    static_assert(sizeof(Tlb::Entry) == 16);
+    if (bitsize > 8) {
+        code.mov(slot.cvt32(), va.cvt32());
+        code.and_(slot.cvt32(), ordered && bitsize == 128 ? 15 : 4095);
+        code.cmp(slot.cvt32(), ordered && bitsize == 128 ? 0 : 4096 - bitsize / 8);
+        code.ja(miss, code.T_NEAR);
+    }
+    code.mov(base, reinterpret_cast<std::uintptr_t>(&view));
+    code.mov(tag, va);
+    code.and_(tag, -4096);
+    code.or_(tag, qword[base + offsetof(Tlb::View, context)]);
+    code.mov(slot.cvt32(), va.cvt32());
+    code.shr(slot.cvt32(), 12 - 4);
+    code.and_(slot.cvt32(), (Tlb::sets - 1) * sizeof(Tlb::Entry));
+    code.add(slot, qword[base + offsetof(Tlb::View, entries)]);
+    code.cmp(tag, qword[slot + offsetof(Tlb::Entry, tag)]);
+    code.jne(miss, code.T_NEAR);
+    code.mov(base, qword[slot + offsetof(Tlb::Entry, addend)]);
+    return base + va;
+}
+
 template<typename EmitContext>
-Xbyak::RegExp EmitVAddrLookup(BlockOfCode& code, EmitContext& ctx, size_t bitsize, Xbyak::Label& abort, Xbyak::Reg64 vaddr);
+Xbyak::RegExp EmitVAddrLookup(BlockOfCode& code, EmitContext& ctx, size_t bitsize, Xbyak::Label& abort, Xbyak::Reg64 vaddr, A64::MemoryPermission permission, bool ordered);
 
 template<>
-[[maybe_unused]] Xbyak::RegExp EmitVAddrLookup<A32EmitContext>(BlockOfCode& code, A32EmitContext& ctx, size_t bitsize, Xbyak::Label& abort, Xbyak::Reg64 vaddr) {
+[[maybe_unused]] Xbyak::RegExp EmitVAddrLookup<A32EmitContext>(BlockOfCode& code, A32EmitContext& ctx, size_t bitsize, Xbyak::Label& abort, Xbyak::Reg64 vaddr, A64::MemoryPermission, bool) {
     const Xbyak::Reg64 page = ctx.reg_alloc.ScratchGpr();
     const Xbyak::Reg32 tmp = ctx.conf.absolute_offset_page_table ? page.cvt32() : ctx.reg_alloc.ScratchGpr().cvt32();
 
@@ -100,7 +130,14 @@ template<>
 }
 
 template<>
-[[maybe_unused]] Xbyak::RegExp EmitVAddrLookup<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, size_t bitsize, Xbyak::Label& abort, Xbyak::Reg64 vaddr) {
+[[maybe_unused]] Xbyak::RegExp EmitVAddrLookup<A64EmitContext>(BlockOfCode& code, A64EmitContext& ctx, size_t bitsize, Xbyak::Label& abort, Xbyak::Reg64 vaddr, A64::MemoryPermission permission, bool ordered) {
+    if (HasSystemTlb(ctx.conf)) {
+        const auto& view = ctx.conf.system->tlb->active[static_cast<size_t>(permission)];
+        const auto base = ctx.reg_alloc.ScratchGpr();
+        const auto slot = ctx.reg_alloc.ScratchGpr();
+        const auto tag = ctx.reg_alloc.ScratchGpr();
+        return EmitSystemTlbProbe(code, view, bitsize, ordered, abort, vaddr, base, slot, tag);
+    }
     const size_t valid_page_index_bits = ctx.conf.page_table_address_space_bits - page_bits;
     const size_t unused_top_bits = 64 - ctx.conf.page_table_address_space_bits;
 
