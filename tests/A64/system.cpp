@@ -215,6 +215,67 @@ TEST_CASE("A64 context ID and generic timer compare registers", "[a64][system]")
     REQUIRE(env.sys.physical_timer.compare == 1007);
 }
 
+TEST_CASE("A64 cache discovery and stage-one address probes", "[a64][system]") {
+    using namespace Dynarmic;
+    struct Env : SystemTestEnv {
+        u64 address = 0;
+        bool user = false, write = false;
+        std::optional<u64> AddressTranslate(u64 va, bool from_user, bool writing) override {
+            address = va;
+            user = from_user;
+            write = writing;
+            return writing ? 0x81f : 0x12345b80;
+        }
+    } env;
+    env.code_mem = {0xd5380000, 0xd5390021, 0xd51a0002, 0xd5390003, 0xd5380504,
+                    0xd5087805, 0xd5087865, 0xd5387406, 0x14000000};
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    const auto step = [&](u64 pc) {
+        env.ticks_left = 1;
+        jit.SetPC(pc);
+        jit.Step();
+    };
+    step(0); // MRS MIDR_EL1
+    step(4); // MRS CLIDR_EL1
+    REQUIRE(jit.GetRegister(0) == config.midr_el1);
+    REQUIRE((jit.GetRegister(1) & 0x3f) == 0x23);
+    for (u64 selector : {0, 1, 2, 15}) {
+        jit.SetRegister(2, selector);
+        step(8);  // MSR CSSELR_EL1
+        step(12); // MRS CCSIDR_EL1
+        REQUIRE(jit.GetRegister(3) == config.ccsidr_el1[selector]);
+    }
+    jit.SetRegister(4, ~u64{0});
+    step(16); // MRS ID_AA64DFR0_EL1
+    REQUIRE(jit.GetRegister(4) == 0);
+    jit.SetRegister(5, 0x87654321);
+    env.sys.far_el1 = 0x8000;
+    env.sys.esr_el1 = 123;
+    step(20); // AT S1E1R
+    step(28); // MRS PAR_EL1
+    REQUIRE(env.address == 0x87654321);
+    REQUIRE_FALSE(env.user);
+    REQUIRE_FALSE(env.write);
+    REQUIRE(jit.GetRegister(6) == 0x12345b80);
+    step(24); // AT S1E0W
+    step(28);
+    REQUIRE(env.user);
+    REQUIRE(env.write);
+    REQUIRE(jit.GetRegister(6) == 0x81f);
+    REQUIRE(env.sys.far_el1 == 0x8000);
+    REQUIRE(env.sys.esr_el1 == 123);
+    jit.SetPstate(0);
+    step(20); // AT from EL0 takes the synchronous exception.
+    REQUIRE(jit.GetPC() == 0x400);
+    REQUIRE(env.sys.elr_el1 == 20);
+    REQUIRE(env.sys.par_el1 == 0x81f);
+}
+
 TEST_CASE("A64 system cache maintenance and translated instructions", "[a64][system]") {
     using namespace Dynarmic;
     SystemTestEnv env;

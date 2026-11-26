@@ -55,6 +55,7 @@ u64* StoredRegister(A64::SystemRegisters& sys, u32 encoding) {
     case Encoding(3, 0, 4, 0, 0): return &sys.spsr_el1;
     case Encoding(3, 0, 5, 2, 0): return &sys.esr_el1;
     case Encoding(3, 0, 6, 0, 0): return &sys.far_el1;
+    case Encoding(3, 0, 7, 4, 0): return &sys.par_el1;
     case Encoding(3, 0, 2, 0, 0): return &sys.ttbr0_el1;
     case Encoding(3, 0, 2, 0, 1): return &sys.ttbr1_el1;
     case Encoding(3, 0, 2, 0, 2): return &sys.tcr_el1;
@@ -158,6 +159,13 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
     const u32 rt = instruction & 31;
     const u64 source = rt == 31 ? 0 : reg[rt];
     if ((instruction & 0xfff80000) == 0xd5080000) { // SYS
+        if ((instruction & ~0x7fu) == 0xd5087800) { // AT S1E{0,1}{R,W}
+            if (!privileged) return undefined();
+            auto par = config.callbacks->AddressTranslate(source, (instruction & 0x40) != 0, (instruction & 0x20) != 0);
+            if (!par) return undefined();
+            system->par_el1 = *par;
+            return;
+        }
         // VMALLE1, ASIDE1 and the VA / last-level forms, local or inner-shareable.
         // A single PE can legally evict the entire translation cache for each.
         if (((instruction >> 12) & 0x7f) == 8) {
@@ -221,6 +229,25 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
     if (!privileged && !user_access) return undefined();
     u64 result = 0;
     switch (encoding) {
+    case Encoding(3, 0, 0, 0, 0): // MIDR_EL1
+        if (!read) return undefined();
+        result = config.midr_el1;
+        break;
+    case Encoding(3, 0, 0, 5, 0): // ID_AA64DFR0_EL1: no external debug or PMU.
+        if (!read) return undefined();
+        break;
+    case Encoding(3, 2, 0, 0, 0): // CSSELR_EL1
+        result = system->csselr_el1;
+        if (!read) system->csselr_el1 = static_cast<u32>(source) & 15;
+        break;
+    case Encoding(3, 1, 0, 0, 0): // CCSIDR_EL1
+        if (!read) return undefined();
+        result = config.ccsidr_el1[system->csselr_el1 & 15];
+        break;
+    case Encoding(3, 1, 0, 0, 1): // CLIDR_EL1
+        if (!read) return undefined();
+        result = config.clidr_el1;
+        break;
     case Encoding(3, 0, 13, 0, 1): // CONTEXTIDR_EL1: trace context, independent of the TTBR ASID.
         result = system->contextidr_el1;
         if (!read) system->contextidr_el1 = static_cast<u32>(source);

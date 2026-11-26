@@ -137,6 +137,11 @@ struct UserCallbacks {
     virtual std::uint64_t GetTicksRemaining() = 0;
     // Get value in the emulated counter-timer physical count register.
     virtual std::uint64_t GetCNTPCT() = 0;
+    /// Return PAR_EL1 for a system-mode AT probe, without performing a memory
+    /// access or installing a translation. An absent callback leaves AT undefined.
+    virtual std::optional<std::uint64_t> AddressTranslate(VAddr, bool /* user */, bool /* write */) {
+        return std::nullopt;
+    }
 };
 
 // x64 per-vCPU IMPDEF pointer authentication. The owner keeps this state
@@ -155,10 +160,12 @@ struct SystemRegisters {
     std::uint64_t tpidr_el0 = 0, tpidrro_el0 = 0, tpidr_el1 = 0;
     std::uint64_t vbar_el1 = 0, elr_el1 = 0, spsr_el1 = 0;
     std::uint64_t esr_el1 = 0, far_el1 = 0;
+    std::uint64_t par_el1 = 0;
     std::uint64_t ttbr0_el1 = 0, ttbr1_el1 = 0, tcr_el1 = 0;
     std::uint64_t sctlr_el1 = 0, mair_el1 = 0, mpidr_el1 = 0;
     std::uint32_t cntkctl_el1 = 0;
     std::uint32_t contextidr_el1 = 0;
+    std::uint32_t csselr_el1 = 0;
     // Asserted external interrupt lines as reported in ISR_EL1 (A, I, F).
     std::uint32_t interrupt_status = 0;
     struct Timer {
@@ -230,6 +237,16 @@ struct UserConfig {
     /// CTR_EL0<15:14> is the level 1 instruction cache policy.
     /// CTR_EL0<3:0> is log2 of the smallest instruction cacheline in words.
     std::uint32_t ctr_el0 = 0x8444c004;
+
+    /// System-mode CPU identification and cache geometry. The default is a
+    /// software CPU with separate 32 KiB L1s and one unified 512 KiB L2,
+    /// eight ways and 64-byte lines. Index CCSIDR by the CSSELR level and InD.
+    std::uint32_t midr_el1 = 0x000f0000;
+    std::uint32_t clidr_el1 = (2u << 27) | (2u << 24) | (2u << 21) | (4u << 3) | 3u;
+    std::array<std::uint32_t, 16> ccsidr_el1{
+        (63u << 13) | (7u << 3) | 2u, (63u << 13) | (7u << 3) | 2u,
+        (1023u << 13) | (7u << 3) | 2u,
+    };
 
     /// DCZID_EL0<3:0> is log2 of the block size in words
     /// DCZID_EL0<4> is 0 if the DC ZVA instruction is permitted.
