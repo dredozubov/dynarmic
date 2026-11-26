@@ -128,15 +128,8 @@ struct TranslatorVisitor final {
     bool SEV();
     bool SEVL();
     bool XPAC_1(bool D, Reg Rd);
-    bool XPAC_2();
-    bool PACIA_1(bool Z, Reg Rn, Reg Rd);
-    bool PACIA_2();
-    bool PACIB_1(bool Z, Reg Rn, Reg Rd);
-    bool PACIB_2();
-    bool AUTIA_1(bool Z, Reg Rn, Reg Rd);
-    bool AUTIA_2();
-    bool AUTIB_1(bool Z, Reg Rn, Reg Rd);
-    bool AUTIB_2();
+    bool PAC_reg(bool zero, bool auth, Imm<2> key, Reg Rn, Reg Rd);
+    bool PAuthBranch(bool modifier_reg, bool key_b, Reg Rn, Reg Rm, bool link);
     bool BTI(Imm<2> upper_op2);
     bool ESB();
     bool PSB();

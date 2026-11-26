@@ -46,6 +46,10 @@ void IREmitter::CallSupervisor(u32 imm) {
     Inst(Opcode::A64CallSupervisor, Imm32(imm));
 }
 
+IR::U64 IREmitter::PAuth(IR::U64 ptr, IR::U64 modifier, u8 op) {
+    return Inst<IR::U64>(Opcode::A64PAuth, ptr, modifier, Imm8(op), Imm64(PC()));
+}
+
 void IREmitter::ExceptionRaised(Exception exception) {
     Inst(Opcode::A64ExceptionRaised, Imm64(PC()), Imm64(static_cast<u64>(exception)));
 }

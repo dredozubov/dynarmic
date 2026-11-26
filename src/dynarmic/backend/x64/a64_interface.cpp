@@ -182,6 +182,7 @@ std::shared_ptr<Jit::SharedCode> Jit::MakeSharedCode(UserConfig conf) {
 std::size_t Jit::SavePersistentCache(SharedCode& shared, const std::string& path,
                                      const std::uint8_t cache_uuid[16], std::uint64_t build_id,
                                      std::uint64_t cache_lo, std::uint64_t cache_hi) {
+    if (shared.conf.pauth) return 0; // The persistent format does not identify the PA profile.
     return shared.emitter.SavePersistentCache(path, cache_uuid, build_id, cache_lo, cache_hi);  // locks itself
 }
 
@@ -189,6 +190,7 @@ std::size_t Jit::LoadPersistentCache(SharedCode& shared, const std::string& path
                                      const std::uint8_t cache_uuid[16], std::uint64_t build_id,
                                      std::uint64_t cache_lo, std::uint64_t cache_hi, bool shared_image) {
     std::unique_lock lock{shared.mutex()};
+    if (shared.conf.pauth) return 0;
     const size_t n = shared.emitter.LoadPersistentCache(path, cache_uuid, build_id, cache_lo, cache_hi, shared_image);
     if (n) {
         shared.stats.blocks += n;
@@ -205,6 +207,9 @@ public:
             , emitter(shared->emitter)
             , polyfill_options(shared->polyfill_options) {
         ASSERT(conf.page_table_address_space_bits >= 12 && conf.page_table_address_space_bits <= 64);
+        jit_state.pauth = thread_conf.pauth;
+        ASSERT((thread_conf.pauth != nullptr) == (conf.pauth != nullptr));
+        ASSERT(!conf.pauth || block_of_code.HasHostFeature(HostFeature::AES));
         jit_state.tpidr_el0_ptr = thread_conf.tpidr_el0;
         jit_state.tpidrro_el0_ptr = thread_conf.tpidrro_el0;
         if (conf.global_monitor) {
@@ -345,6 +350,7 @@ public:
     void Reset() {
         ASSERT(!is_executing);
         A64JitState fresh{};
+        fresh.pauth = jit_state.pauth;
         fresh.tpidr_el0_ptr = jit_state.tpidr_el0_ptr;
         fresh.tpidrro_el0_ptr = jit_state.tpidrro_el0_ptr;
         fresh.excl_address_ptr = jit_state.excl_address_ptr;
@@ -658,6 +664,7 @@ private:
             }
             A64::TranslationOptions topts;
             topts.define_unpredictable_behaviour = conf.define_unpredictable_behaviour;
+            topts.pauth = conf.pauth != nullptr;
             topts.wall_clock_cntpct = conf.wall_clock_cntpct;
             topts.memory_read_code = get_code;
             topts.fuse_svc_ret = conf.fuse_svc_ret;

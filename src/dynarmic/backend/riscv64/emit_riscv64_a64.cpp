@@ -133,6 +133,11 @@ void EmitIR<IR::Opcode::A64CallSupervisor>(biscuit::Assembler&, EmitContext&, IR
 }
 
 template<>
+void EmitIR<IR::Opcode::A64PAuth>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();  // Only the x64 backend enables this translation profile.
+}
+
+template<>
 void EmitIR<IR::Opcode::A64ExceptionRaised>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
     UNIMPLEMENTED();
 }

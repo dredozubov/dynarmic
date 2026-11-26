@@ -12,6 +12,8 @@
 #include "dynarmic/backend/x64/nzcv_util.h"
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 
+namespace Dynarmic::A64 { struct PAuthState; }
+
 namespace Dynarmic::Backend::X64 {
 
 class BlockOfCode;
@@ -101,6 +103,7 @@ struct A64JitState {
     // FastDispatch entry).
     const volatile std::uint64_t* invalidate_gen_ptr = nullptr;
     std::uint64_t rsb_gen = 0;
+    A64::PAuthState* pauth = nullptr;
 };
 
 #ifdef _MSC_VER

@@ -138,6 +138,14 @@ struct UserCallbacks {
     virtual std::uint64_t GetCNTPCT() = 0;
 };
 
+// x64 per-vCPU IMPDEF pointer authentication. The owner keeps this state
+// alive for the lifetime of its Jit, and updates keys only between runs.
+struct PAuthState {
+    std::array<Vector, 5> keys{};  // IA, IB, DA, DB, GA, low lane first
+    std::uint64_t sctlr = 0;
+    std::uint64_t esr_el1 = 0;
+};
+
 struct UserConfig {
     UserCallbacks* callbacks;
 
@@ -336,6 +344,9 @@ struct UserConfig {
 
     /// Internal use only
     bool very_verbose_debugging_output = false;
+
+    /// Enable the x64 AES-NI PAuth profile with per-vCPU keys and FPAC syndrome.
+    PAuthState* pauth = nullptr;
 };
 
 }  // namespace A64

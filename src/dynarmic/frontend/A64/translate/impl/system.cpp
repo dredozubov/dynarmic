@@ -10,6 +10,7 @@ namespace Dynarmic::A64 {
 // Register encodings used by MRS and MSR.
 // Order of fields: op0, CRn, op1, op2, CRm.
 enum class SystemRegisterEncoding : u32 {
+    ID_AA64ISAR1_EL1 = 0b11'0000'000'001'0110,
     // Counter-timer Frequency register
     CNTFRQ_EL0 = 0b11'1110'011'000'0000,
     // Counter-timer Physical Count register
@@ -35,7 +36,19 @@ enum class SystemRegisterEncoding : u32 {
     TPIDRRO_EL0 = 0b11'1101'011'011'0000,
 };
 
-bool TranslatorVisitor::HINT([[maybe_unused]] Imm<4> CRm, [[maybe_unused]] Imm<3> op2) {
+bool TranslatorVisitor::HINT(Imm<4> CRm, Imm<3> op2) {
+    if (!options.pauth) return true;
+    const u8 hint = concatenate(CRm, op2).ZeroExtend<u8>();
+    if (hint == 7) return XPAC_1(false, Reg::LR);
+    if (hint >= 8 && hint <= 14 && (hint & 1) == 0) {
+        // PACIA1716, PACIB1716, AUTIA1716, AUTIB1716.
+        const u8 op = ((hint >> 1) & 1) | (hint & 4);
+        ir.SetX(Reg::R17, ir.PAuth(ir.GetX(Reg::R17), ir.GetX(Reg::R16), op));
+    }
+    if (hint >= 24 && hint <= 31) {
+        const u8 op = ((hint >> 1) & 1) | (hint & 4);
+        ir.SetX(Reg::LR, ir.PAuth(ir.GetX(Reg::LR), (hint & 1) ? ir.GetSP() : ir.Imm64(0), op));
+    }
     return true;
 }
 
@@ -126,6 +139,11 @@ bool TranslatorVisitor::MSR_reg(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, I
 bool TranslatorVisitor::MRS(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3> op2, Reg Rt) {
     const auto sys_reg = concatenate(Imm<1>{1}, o0, CRn, op1, op2, CRm).ZeroExtend<SystemRegisterEncoding>();
     switch (sys_reg) {
+    case SystemRegisterEncoding::ID_AA64ISAR1_EL1:
+        if (!options.pauth) return InterpretThisInstruction();
+        // API=5 (IMPDEF with FPACCOMBINE), GPI=1.
+        X(64, Rt, ir.Imm64((5ULL << 8) | (1ULL << 28)));
+        return true;
     case SystemRegisterEncoding::CNTFRQ_EL0:
         X(32, Rt, ir.GetCNTFRQ());
         return true;

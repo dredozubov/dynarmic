@@ -400,6 +400,11 @@ void EmitIR<IR::Opcode::A64CallSupervisor>(oaknut::CodeGenerator& code, EmitCont
 }
 
 template<>
+void EmitIR<IR::Opcode::A64PAuth>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();  // Only the x64 backend enables this translation profile.
+}
+
+template<>
 void EmitIR<IR::Opcode::A64ExceptionRaised>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ctx.reg_alloc.PrepareForCall();

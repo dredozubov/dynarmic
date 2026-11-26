@@ -2577,6 +2577,101 @@ void A64EmitX64::EmitA64CallSupervisor(A64EmitContext& ctx, IR::Inst* inst) {
     // (it skipped their code); that broke boot. Optional skip-ret lives in GuestThread::CallSVC.
 }
 
+// FEAT_PAuth with the two-AESENC IMPDEF profile. Keys are fetched from the
+// active vCPU at run time so key material never enters generated code.
+void A64EmitX64::EmitA64PAuth(A64EmitContext& ctx, IR::Inst* inst) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    const u8 op = args[2].GetImmediateU8();
+    const bool strip = op >= 9;
+    const bool generic = op == 8;
+    const bool auth = op >= 4 && op < 8;
+    const u8 key = generic ? 4 : (op & 3);
+    const bool data_ptr = strip ? op == 10 : key >= 2;
+    const u64 field = data_ptr ? 0x007f000000000000ULL : 0x7f7f000000000000ULL;
+    const u64 extension = data_ptr ? 0x00ff000000000000ULL : 0xffff000000000000ULL;
+    const auto input = ctx.reg_alloc.UseGpr(args[0]);
+    const auto modifier = ctx.reg_alloc.UseGpr(args[1]);
+    const auto result = ctx.reg_alloc.ScratchGpr();
+    const auto tmp = ctx.reg_alloc.ScratchGpr();
+    const auto tag = ctx.reg_alloc.ScratchGpr();
+    const auto state = ctx.reg_alloc.ScratchGpr();
+    const auto block = ctx.reg_alloc.ScratchXmm();
+    const auto lane = ctx.reg_alloc.ScratchXmm();
+    const auto round_key = ctx.reg_alloc.ScratchXmm();
+    Xbyak::Label done;
+
+    code.mov(result, input);
+    code.mov(state, qword[r15 + JSO(pauth)]);
+    if (!strip && !generic) {
+        constexpr u8 enable_bits[] = {31, 30, 27, 13};
+        code.bt(qword[state + offsetof(A64::PAuthState, sctlr)], enable_bits[key]);
+        code.jnc(done, code.T_NEAR);
+    }
+    if (!generic) {
+        // Sign-extend bit 55 into the PAC field, retaining the data TBI byte.
+        code.mov(tmp, extension);
+        code.mov(tag, input);
+        code.shl(tag, 8);
+        code.sar(tag, 63);
+        code.and_(tag, tmp);
+        code.not_(tmp);
+        code.and_(result, tmp);
+        code.or_(result, tag);
+    }
+    if (!strip) {
+        code.movq(block, result);
+        code.movq(lane, modifier);
+        code.punpcklqdq(block, lane);
+        code.movdqu(round_key, xword[state + offsetof(A64::PAuthState, keys) + key * 16]);
+        code.pxor(block, round_key);
+        code.aesenc(block, round_key);
+        code.aesenc(block, round_key);
+        code.movq(tag, block);
+        code.psrldq(block, 8);
+        code.movq(tmp, block);
+        code.xor_(tag, tmp);
+        if (generic) {
+            code.mov(result, tag);
+            code.shr(result, 32);
+            code.shl(result, 32);
+        } else {
+            Xbyak::Label noncanonical_tag, valid_input;
+            code.and_(tag.cvt32(), data_ptr ? 0x7f : 0x7f7f);
+            code.shl(tag, 48);
+            code.mov(tmp, field);
+            code.and_(tmp, result);
+            code.cmp(tag, tmp);
+            code.jne(noncanonical_tag);
+            code.btc(tag, 48);
+            code.L(noncanonical_tag);
+            if (!auth) {
+                code.cmp(result, input);
+                code.je(valid_input);
+                code.btc(tag, data_ptr ? 54 : 62);
+                code.L(valid_input);
+            }
+            // tmp holds the canonical bits replaced by the tag.
+            code.xor_(tag, tmp);
+            code.xor_(tag, result);
+            if (auth) {
+                code.cmp(tag, input);
+                code.je(done);
+                code.mov(qword[state + offsetof(A64::PAuthState, esr_el1)],
+                         (0x1cU << 26) | (1U << 25) | key);
+                code.mov(tmp, args[3].GetImmediateU64());
+                code.mov(qword[r15 + JSO(pc)], tmp);
+                code.lock();
+                code.or_(dword[r15 + JSO(halt_reason)], static_cast<u32>(HaltReason::PointerAuthenticationFault));
+                code.ForceReturnFromRunCode();
+            } else {
+                code.mov(result, tag);
+            }
+        }
+    }
+    code.L(done);
+    ctx.reg_alloc.DefineValue(inst, result);
+}
+
 void A64EmitX64::EmitA64ExceptionRaised(A64EmitContext& ctx, IR::Inst* inst) {
     ctx.has_host_call = true;
     ctx.reg_alloc.HostCall(nullptr);

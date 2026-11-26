@@ -161,6 +161,13 @@ void A64GetSetElimination(IR::Block& block) {
             do_set(nzcv_info, inst->GetArg(0), inst, TrackingType::NZCVRaw);
             break;
         }
+        case IR::Opcode::A64PAuth:
+            // Authentication failure exits before any later writeback.
+            reg_info = {};
+            vec_info = {};
+            sp_info = {};
+            nzcv_info = {};
+            break;
         default: {
             if (inst->ReadsFromCPSR() || inst->WritesToCPSR()) {
                 nzcv_info = {};

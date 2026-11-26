@@ -44,6 +44,7 @@ struct TranslationOptions {
     /// then sets PC=X30 when the handler did not redirect (skip the ret block). When false,
     /// classic PushRSB → CallSVC → PopRSB → ret-block path.
     bool fuse_svc_ret = false;
+    bool pauth = false;
 };
 
 /**

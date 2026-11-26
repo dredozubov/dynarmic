@@ -516,7 +516,8 @@ bool Inst::CausesCPUException() const {
         || op == Opcode::A32CallSupervisor
         || op == Opcode::A32ExceptionRaised
         || op == Opcode::A64CallSupervisor
-        || op == Opcode::A64ExceptionRaised;
+        || op == Opcode::A64ExceptionRaised
+        || op == Opcode::A64PAuth;
 }
 
 bool Inst::AltersExclusiveState() const {
