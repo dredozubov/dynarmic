@@ -302,6 +302,7 @@ TEST_CASE("A64 EL1 feature discovery for the user commpage", "[a64][system]") {
     A64::UserConfig config{};
     config.callbacks = &env;
     config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
     env.sys.vbar_el1 = 0x800;
     A64::Jit jit(config);
     jit.SetPstate(5);
