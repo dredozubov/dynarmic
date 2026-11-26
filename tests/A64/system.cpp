@@ -112,6 +112,7 @@ TEST_CASE("A64 kernel counter control and EL0 counter traps", "[a64][system]") {
     A64::UserConfig config{};
     config.callbacks = &env;
     config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
     A64::Jit jit(config);
     env.cpu = &jit;
     env.sys.vbar_el1 = 0x800;
