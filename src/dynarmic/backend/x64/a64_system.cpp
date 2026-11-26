@@ -29,6 +29,22 @@ constexpr u32 CounterReadEnableMask(u32 encoding) {
     }
 }
 
+// TVAL is a signed 32-bit offset on writes and a low-32-bit view of CVAL
+// minus the current count on reads. IMASK gates the interrupt output, not ISTATUS.
+u64 AccessTimer(A64::SystemRegisters::Timer& timer, u32 field, bool read, u64 source, u64 now) {
+    switch (field) {
+    case 0: // TVAL
+        if (!read) timer.compare = now + static_cast<s32>(source);
+        return static_cast<u32>(timer.compare - now);
+    case 1: // CTL
+        if (!read) timer.control = static_cast<u32>(source) & 3;
+        return timer.control | ((timer.control & 1) && now >= timer.compare ? 4u : 0u);
+    default: // CVAL
+        if (!read) timer.compare = source;
+        return timer.compare;
+    }
+}
+
 u64* StoredRegister(A64::SystemRegisters& sys, u32 encoding) {
     switch (encoding) {
     case Encoding(3, 3, 13, 0, 2): return &sys.tpidr_el0;
@@ -177,17 +193,26 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
     }
     // The EL0 counter views share the host timebase; CNTKCTL_EL1 controls
     // physical and virtual access independently. CNTFRQ is visible with either.
-    const u32 allow = CounterReadEnableMask(encoding);
-    if (read && allow != 0) {
-        const u32 op2 = encoding & 7;
+    const u32 op2 = encoding & 7;
+    const u32 crm = (encoding >> 3) & 15;
+    const bool timer = (encoding & ~15u) == Encoding(3, 3, 14, 2, 0) && op2 <= 2;
+    const u32 allow = timer ? (crm == 2 ? 1u << 9 : 1u << 8) : CounterReadEnableMask(encoding);
+    if (timer || (read && allow != 0)) {
         if (!privileged && !(system->cntkctl_el1 & allow)) {
-            // ISS for a trapped MRS: Op0, Op2, Op1, CRn, Rt, CRm, direction.
-            const u32 iss = (3u << 20) | (op2 << 17) | (3u << 14) | (14u << 10) | (rt << 5) | 1u;
+            // ISS for a trapped timer MRS/MSR: Op0, Op2, Op1, CRn, Rt, CRm, direction.
+            const u32 iss = (3u << 20) | (op2 << 17) | (3u << 14) | (14u << 10) |
+                            (rt << 5) | (crm << 1) | u32(read);
             TakeSynchronousException(instruction_pc, (0x18u << 26) | esr_il | iss);
             return;
         }
-        const u64 value = op2 == 0 ? config.cntfrq_el0 : config.callbacks->GetCNTPCT();
-        if (rt != 31) reg[rt] = value;
+        u64 value;
+        if (timer) {
+            auto& state = crm == 2 ? system->physical_timer : system->virtual_timer;
+            value = AccessTimer(state, op2, read, source, config.callbacks->GetCNTPCT());
+        } else {
+            value = op2 == 0 ? config.cntfrq_el0 : config.callbacks->GetCNTPCT();
+        }
+        if (read && rt != 31) reg[rt] = value;
         return;
     }
     const bool user_access = (encoding == Encoding(3, 3, 4, 2, 1) && (system->sctlr_el1 & (1u << 9))) ||
@@ -196,6 +221,14 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
     if (!privileged && !user_access) return undefined();
     u64 result = 0;
     switch (encoding) {
+    case Encoding(3, 0, 13, 0, 1): // CONTEXTIDR_EL1: trace context, independent of the TTBR ASID.
+        result = system->contextidr_el1;
+        if (!read) system->contextidr_el1 = static_cast<u32>(source);
+        break;
+    case Encoding(3, 0, 12, 1, 0): // ISR_EL1
+        if (!read) return undefined();
+        result = system->interrupt_status & 0x1c0u;
+        break;
     case Encoding(3, 0, 14, 1, 0): // CNTKCTL_EL1
         result = system->cntkctl_el1;
         if (!read) system->cntkctl_el1 = static_cast<u32>(source) & 0x203ffu; // EVNTIS and bits [9:0]

@@ -158,6 +158,14 @@ struct SystemRegisters {
     std::uint64_t ttbr0_el1 = 0, ttbr1_el1 = 0, tcr_el1 = 0;
     std::uint64_t sctlr_el1 = 0, mair_el1 = 0, mpidr_el1 = 0;
     std::uint32_t cntkctl_el1 = 0;
+    std::uint32_t contextidr_el1 = 0;
+    // Asserted external interrupt lines as reported in ISR_EL1 (A, I, F).
+    std::uint32_t interrupt_status = 0;
+    struct Timer {
+        std::uint64_t compare = 0;
+        std::uint32_t control = 0;
+    };
+    Timer physical_timer, virtual_timer;
     // On a failed data access the memory callback sets both fields, then
     // halts with MemoryAbort. The JIT supplies the precise faulting PC.
     struct Abort { std::uint64_t address; std::uint32_t syndrome; };

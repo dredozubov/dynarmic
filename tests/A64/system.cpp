@@ -154,6 +154,67 @@ TEST_CASE("A64 kernel counter control and EL0 counter traps", "[a64][system]") {
     REQUIRE(env.sys.cntkctl_el1 == 0x203fdu);
 }
 
+TEST_CASE("A64 context ID and generic timer compare registers", "[a64][system]") {
+    using namespace Dynarmic;
+    struct TimerEnv : SystemTestEnv {
+        u64 now = 1000;
+        u64 GetCNTPCT() override { return now; }
+    } env;
+    env.code_mem = {
+        0xd518d020, 0xd538d021, // MSR / MRS CONTEXTIDR_EL1
+        0xd51be302, 0xd53be343, // write virtual TVAL, read virtual CVAL
+        0xd51be324, 0xd53be325, // write / read virtual CTL
+        0xd53be226, 0xd538c107, // read physical CTL and ISR_EL1
+        0xd51be248, 0xd53be209, // write physical CVAL, read physical TVAL
+        0x14000000,
+    };
+    A64::UserConfig config{};
+    config.system = &env.sys;
+    config.callbacks = &env;
+    config.check_halt_on_memory_access = true;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    const auto step = [&](u64 pc) {
+        jit.SetPC(pc);
+        env.ticks_left = 1;
+        jit.Step();
+    };
+    jit.SetPstate(5);
+    jit.SetRegister(0, 0x123456789ULL);
+    step(0);
+    step(4);
+    REQUIRE(jit.GetRegister(1) == 0x23456789);
+    jit.SetRegister(2, 10);
+    step(8);
+    step(12);
+    REQUIRE(jit.GetRegister(3) == 1010);
+    jit.SetRegister(4, 3);
+    step(16);
+    step(20);
+    REQUIRE(jit.GetRegister(5) == 3);
+    env.now = 1010;
+    step(20);
+    REQUIRE(jit.GetRegister(5) == 7); // Even when the timer's interrupt is masked.
+    step(24);
+    REQUIRE(jit.GetRegister(6) == 0);
+    env.sys.interrupt_status = 0x80;
+    step(28);
+    REQUIRE(jit.GetRegister(7) == 0x80);
+    jit.SetRegister(8, 1007);
+    step(32);
+    step(36);
+    REQUIRE(jit.GetRegister(9) == 0xfffffffd);
+    env.sys.cntkctl_el1 = 1u << 8; // EL0 can program only the virtual timer.
+    jit.SetPstate(0);
+    jit.SetRegister(2, 0xffffffff);
+    step(8);
+    step(12);
+    REQUIRE(jit.GetRegister(3) == 1009);
+    step(32);
+    REQUIRE(env.sys.esr_el1 == 0x6234f904); // Trapped MSR CNTP_CVAL_EL0, x8.
+    REQUIRE(env.sys.physical_timer.compare == 1007);
+}
+
 TEST_CASE("A64 system cache maintenance and translated instructions", "[a64][system]") {
     using namespace Dynarmic;
     SystemTestEnv env;
