@@ -12,7 +12,7 @@
 #include "dynarmic/backend/x64/nzcv_util.h"
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 
-namespace Dynarmic::A64 { struct PAuthState; }
+namespace Dynarmic::A64 { struct PAuthState; struct SystemRegisters; }
 
 namespace Dynarmic::Backend::X64 {
 
@@ -38,12 +38,10 @@ struct A64JitState {
 
     u32 cpsr_nzcv = 0;
 
-    u32 GetPstate() const {
-        return NZCV::FromX64(cpsr_nzcv);
-    }
-    void SetPstate(u32 new_pstate) {
-        cpsr_nzcv = NZCV::ToX64(new_pstate);
-    }
+    u32 GetPstate() const { return NZCV::FromX64(cpsr_nzcv) | pstate_control; }
+    void SetPstate(u32 value);
+    void TakeSynchronousException(u64 return_pc, u32 syndrome);
+    void SystemInstruction(u64 instruction_pc, u32 instruction);
 
     alignas(16) std::array<u64, 64> vec{};  // Extension registers.
 
@@ -104,6 +102,8 @@ struct A64JitState {
     const volatile std::uint64_t* invalidate_gen_ptr = nullptr;
     std::uint64_t rsb_gen = 0;
     A64::PAuthState* pauth = nullptr;
+    A64::SystemRegisters* system = nullptr;
+    u32 pstate_control = 0;
 };
 
 #ifdef _MSC_VER

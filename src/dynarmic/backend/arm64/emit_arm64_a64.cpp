@@ -400,6 +400,11 @@ void EmitIR<IR::Opcode::A64CallSupervisor>(oaknut::CodeGenerator& code, EmitCont
 }
 
 template<>
+void EmitIR<IR::Opcode::A64SystemInstruction>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE(); // Enabled only by the x64 system-mode configuration.
+}
+
+template<>
 void EmitIR<IR::Opcode::A64PAuth>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
     UNREACHABLE();  // Only the x64 backend enables this translation profile.
 }

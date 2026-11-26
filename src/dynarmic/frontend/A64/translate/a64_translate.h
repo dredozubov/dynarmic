@@ -45,6 +45,7 @@ struct TranslationOptions {
     /// classic PushRSB → CallSVC → PopRSB → ret-block path.
     bool fuse_svc_ret = false;
     bool pauth = false;
+    bool system = false;
 };
 
 /**

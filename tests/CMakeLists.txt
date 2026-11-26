@@ -68,7 +68,7 @@ endif()
 if ("x86_64" IN_LIST ARCHITECTURE)
     target_link_libraries(dynarmic_tests PRIVATE xbyak::xbyak)
     if ("A64" IN_LIST DYNARMIC_FRONTENDS)
-        target_architecture_specific_sources(dynarmic_tests "x86_64" A64/pauth.cpp)
+        target_architecture_specific_sources(dynarmic_tests "x86_64" A64/pauth.cpp A64/system.cpp)
     endif()
 
     target_architecture_specific_sources(dynarmic_tests "x86_64"

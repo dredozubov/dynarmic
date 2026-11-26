@@ -182,7 +182,7 @@ std::shared_ptr<Jit::SharedCode> Jit::MakeSharedCode(UserConfig conf) {
 std::size_t Jit::SavePersistentCache(SharedCode& shared, const std::string& path,
                                      const std::uint8_t cache_uuid[16], std::uint64_t build_id,
                                      std::uint64_t cache_lo, std::uint64_t cache_hi) {
-    if (shared.conf.pauth) return 0; // The persistent format does not identify the PA profile.
+    if (shared.conf.pauth || shared.conf.system) return 0; // The persistent format does not identify the PA profile.
     return shared.emitter.SavePersistentCache(path, cache_uuid, build_id, cache_lo, cache_hi);  // locks itself
 }
 
@@ -190,7 +190,7 @@ std::size_t Jit::LoadPersistentCache(SharedCode& shared, const std::string& path
                                      const std::uint8_t cache_uuid[16], std::uint64_t build_id,
                                      std::uint64_t cache_lo, std::uint64_t cache_hi, bool shared_image) {
     std::unique_lock lock{shared.mutex()};
-    if (shared.conf.pauth) return 0;
+    if (shared.conf.pauth || shared.conf.system) return 0;
     const size_t n = shared.emitter.LoadPersistentCache(path, cache_uuid, build_id, cache_lo, cache_hi, shared_image);
     if (n) {
         shared.stats.blocks += n;
@@ -208,6 +208,13 @@ public:
             , polyfill_options(shared->polyfill_options) {
         ASSERT(conf.page_table_address_space_bits >= 12 && conf.page_table_address_space_bits <= 64);
         jit_state.pauth = thread_conf.pauth;
+        jit_state.system = thread_conf.system;
+        ASSERT((thread_conf.system != nullptr) == (conf.system != nullptr));
+        if (jit_state.system) {
+            ASSERT(!conf.shared_translations && conf.check_halt_on_memory_access);
+            jit_state.sp = jit_state.system->sp_el0;
+            jit_state.SetPstate(0x3c5);  // Masked EL1h.
+        }
         ASSERT((thread_conf.pauth != nullptr) == (conf.pauth != nullptr));
         ASSERT(!conf.pauth || block_of_code.HasHostFeature(HostFeature::AES));
         jit_state.tpidr_el0_ptr = thread_conf.tpidr_el0;
@@ -236,6 +243,18 @@ public:
         GetBlock(IR::LocationDescriptor{location_descriptor});
         emitter.aot_successors = nullptr;
         return !shared || shared->stats.blocks != before;
+    }
+
+    HaltReason DeliverAbort(HaltReason hr) {
+        auto* sys = jit_state.system;
+        if (sys && Has(hr, HaltReason::MemoryAbort) && sys->data_abort) {
+            const auto fault = *sys->data_abort;
+            sys->data_abort.reset();
+            sys->far_el1 = fault.address;
+            jit_state.TakeSynchronousException(jit_state.pc, fault.syndrome);
+            return hr & ~HaltReason::MemoryAbort;
+        }
+        return hr;
     }
 
     HaltReason Run() {
@@ -290,7 +309,7 @@ public:
             Atomic::Or(&jit_state.halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
         }
 
-        return hr;
+        return DeliverAbort(hr);
     }
 
     HaltReason Step() {
@@ -309,7 +328,7 @@ public:
 
         PerformRequestedCacheInvalidation(hr);
 
-        return hr;
+        return DeliverAbort(hr);
     }
 
     void ClearCache() {
@@ -351,6 +370,12 @@ public:
         ASSERT(!is_executing);
         A64JitState fresh{};
         fresh.pauth = jit_state.pauth;
+        fresh.system = jit_state.system;
+        if (fresh.system) {
+            fresh.system->data_abort.reset();
+            fresh.sp = fresh.system->sp_el0;
+            fresh.SetPstate(0x3c5);
+        }
         fresh.tpidr_el0_ptr = jit_state.tpidr_el0_ptr;
         fresh.tpidrro_el0_ptr = jit_state.tpidrro_el0_ptr;
         fresh.excl_address_ptr = jit_state.excl_address_ptr;
@@ -665,6 +690,7 @@ private:
             A64::TranslationOptions topts;
             topts.define_unpredictable_behaviour = conf.define_unpredictable_behaviour;
             topts.pauth = conf.pauth != nullptr;
+            topts.system = conf.system != nullptr;
             topts.wall_clock_cntpct = conf.wall_clock_cntpct;
             topts.memory_read_code = get_code;
             topts.fuse_svc_ret = conf.fuse_svc_ret;

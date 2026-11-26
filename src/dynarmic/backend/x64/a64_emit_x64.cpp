@@ -2672,6 +2672,19 @@ void A64EmitX64::EmitA64PAuth(A64EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.DefineValue(inst, result);
 }
 
+void A64EmitX64::EmitA64SystemInstruction(A64EmitContext& ctx, IR::Inst* inst) {
+    const u64 pc = inst->GetArg(0).GetU64();
+    const u32 instruction = inst->GetArg(1).GetU32();
+    ctx.has_host_call = true;
+    ctx.reg_alloc.HostCall(nullptr);
+    EmitPinnedStore();
+    code.lea(code.ABI_PARAM1, code.ptr[code.r15 - A64JitState::kR15Bias]);
+    code.mov(code.ABI_PARAM2, pc);
+    code.mov(code.ABI_PARAM3.cvt32(), instruction);
+    code.CallFunction(+[](A64JitState* state, u64 pc, u32 op) { state->SystemInstruction(pc, op); });
+    EmitPinnedLoad();
+}
+
 void A64EmitX64::EmitA64ExceptionRaised(A64EmitContext& ctx, IR::Inst* inst) {
     ctx.has_host_call = true;
     ctx.reg_alloc.HostCall(nullptr);

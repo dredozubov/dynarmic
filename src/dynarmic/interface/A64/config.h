@@ -146,6 +146,22 @@ struct PAuthState {
     std::uint64_t esr_el1 = 0;
 };
 
+/// Per-vCPU EL1 system registers for the x64 system-mode backend. The owner
+/// supplies one instance for the lifetime of its Jit. The currently selected
+/// stack pointer lives in Jit::GetSP(); the inactive bank lives here.
+struct SystemRegisters {
+    std::uint64_t sp_el0 = 0, sp_el1 = 0;
+    std::uint64_t tpidr_el0 = 0, tpidrro_el0 = 0, tpidr_el1 = 0;
+    std::uint64_t vbar_el1 = 0, elr_el1 = 0, spsr_el1 = 0;
+    std::uint64_t esr_el1 = 0, far_el1 = 0;
+    std::uint64_t ttbr0_el1 = 0, ttbr1_el1 = 0, tcr_el1 = 0;
+    std::uint64_t sctlr_el1 = 0, mair_el1 = 0, mpidr_el1 = 0;
+    // On a failed data access the memory callback sets both fields, then
+    // halts with MemoryAbort. The JIT supplies the precise faulting PC.
+    struct Abort { std::uint64_t address; std::uint32_t syndrome; };
+    std::optional<Abort> data_abort;
+};
+
 struct UserConfig {
     UserCallbacks* callbacks;
 
@@ -347,6 +363,7 @@ struct UserConfig {
 
     /// Enable the x64 AES-NI PAuth profile with per-vCPU keys and FPAC syndrome.
     PAuthState* pauth = nullptr;
+    SystemRegisters* system = nullptr;
 };
 
 }  // namespace A64

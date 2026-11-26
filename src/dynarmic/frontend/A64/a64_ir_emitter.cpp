@@ -42,6 +42,10 @@ void IREmitter::SetNZCV(const IR::NZCV& nzcv) {
     Inst(Opcode::A64SetNZCV, nzcv);
 }
 
+void IREmitter::SystemInstruction(u32 instruction) {
+    Inst(Opcode::A64SystemInstruction, Imm64(PC()), Imm32(instruction));
+}
+
 void IREmitter::CallSupervisor(u32 imm) {
     Inst(Opcode::A64CallSupervisor, Imm32(imm));
 }

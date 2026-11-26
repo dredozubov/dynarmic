@@ -25,6 +25,7 @@ struct TranslatorVisitor final {
     TranslationOptions options;
 
     bool InterpretThisInstruction();
+    bool SystemInstruction(u32 instruction);
     bool UnpredictableInstruction();
     bool DecodeError();
     bool ReservedValue();

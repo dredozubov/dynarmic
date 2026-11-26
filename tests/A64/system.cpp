@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: 0BSD
+#include <algorithm>
+#include <initializer_list>
+
+#include <catch2/catch_test_macros.hpp>
+#include "A64/testenv.h"
+
+namespace {
+class SystemTestEnv : public A64TestEnv {
+public:
+    Dynarmic::A64::SystemRegisters sys;
+    Dynarmic::A64::Jit* cpu = nullptr;
+    static constexpr u64 user_page = 0x8000;
+
+    u64 MemoryRead64(u64 address) override {
+        if (address == user_page && (cpu->GetPstate() & 0x400004) == 0x400004) {
+            // Same-EL, 32-bit instruction, level 3 permission fault on a read.
+            sys.data_abort = {address, 0x9600000f};
+            cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+            return 0;
+        }
+        return A64TestEnv::MemoryRead64(address);
+    }
+};
+}
+
+TEST_CASE("A64 EL1 synchronous vectors and banked stack pointers", "[a64][system]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    env.code_mem.resize(0x1000 / 4, 0x14000000); // A branch to itself ends each unused block.
+    const auto program = [&](size_t pc, std::initializer_list<u32> words) {
+        std::copy(words.begin(), words.end(), env.code_mem.begin() + pc / 4);
+    };
+    constexpr u64 vectors = 0x800;
+    program(0, {0xd518c000, 0xd5184101, 0xd5184022, 0xd5184003, 0xd69f03e0});
+    program(0x100, {0xd4001001, 0xd53bd06c, 0xd51bd06c}); // SVC, read user TLS, prohibited write
+    program(vectors + 0x400, {0xd5385204, 0xd5384245, 0xd5384106, 0xd5384027, 0xd5384008,
+                              0xd50040bf, 0xd50041bf, 0xd50342ff, 0xd50341df, 0xf940016a,
+                              0xd69f03e0});
+    program(vectors + 0x200, {0xd500409f, 0xd5384269});
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    env.sys.sp_el1 = 0x9000;
+    env.sys.tpidrro_el0 = 0x12345678;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    jit.SetRegister(0, vectors + 1); // VBAR ignores the low 11 bits.
+    jit.SetRegister(1, 0x7000);
+    jit.SetRegister(2, 0x100);
+    jit.SetRegister(3, 0xa0000000);
+    jit.SetRegister(10, 0x55);
+    jit.SetRegister(11, env.user_page);
+    const auto step = [&] {
+        env.ticks_left = 1;
+        jit.Step();
+    };
+    for (int i = 0; i < 5; ++i) step();
+    REQUIRE(jit.GetPstate() == 0xa0000000);
+    REQUIRE(jit.GetSP() == 0x7000);
+    REQUIRE(jit.GetPC() == 0x100);
+    step();
+    REQUIRE(jit.GetPC() == vectors + 0x400);
+    REQUIRE(jit.GetSP() == 0x9000);
+    REQUIRE(jit.GetPstate() == 0xa04003c5);
+    for (int i = 0; i < 5; ++i) step();
+    REQUIRE(jit.GetRegister(4) == 0x56000080);
+    REQUIRE(jit.GetRegister(5) == 4);
+    REQUIRE(jit.GetRegister(6) == 0x7000);
+    REQUIRE(jit.GetRegister(7) == 0x104);
+    REQUIRE(jit.GetRegister(8) == 0xa0000000);
+    step(); // SPSel=0
+    REQUIRE(jit.GetSP() == 0x7000);
+    step(); // SPSel=1
+    REQUIRE(jit.GetSP() == 0x9000);
+    step(); // DAIFClr #2
+    REQUIRE((jit.GetPstate() & 0x3c0) == 0x340);
+    step(); // DAIFSet #1
+    step(); // LDR from a user-accessible page with PAN set
+    REQUIRE(jit.GetPC() == vectors + 0x200);
+    REQUIRE(env.sys.far_el1 == env.user_page);
+    REQUIRE(env.sys.elr_el1 == vectors + 0x400 + 9 * 4);
+    REQUIRE(env.sys.esr_el1 == 0x9600000f);
+    REQUIRE(jit.GetRegister(10) == 0x55);
+    step(); // PAN=0
+    step(); // MRS PAN
+    REQUIRE(jit.GetRegister(9) == 0);
+    // The nested handler restores the user return state saved by the outer handler.
+    jit.SetRegister(2, jit.GetRegister(7));
+    jit.SetRegister(3, jit.GetRegister(8));
+    jit.SetPC(8);
+    for (int i = 0; i < 3; ++i) step();
+    REQUIRE(jit.GetPC() == 0x104);
+    step();
+    REQUIRE(jit.GetRegister(12) == env.sys.tpidrro_el0);
+    step();
+    REQUIRE(jit.GetPC() == vectors + 0x400);
+    REQUIRE(env.sys.elr_el1 == 0x108);
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+}

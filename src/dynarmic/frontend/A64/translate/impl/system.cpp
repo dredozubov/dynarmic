@@ -113,8 +113,29 @@ bool TranslatorVisitor::ISB(Imm<4> /*CRm*/) {
     return false;
 }
 
+bool TranslatorVisitor::SystemInstruction(u32 instruction) {
+    ir.SystemInstruction(instruction);
+    ir.SetTerm(IR::Term::CheckHalt{IR::Term::ReturnToDispatch{}});
+    return false;
+}
+
+bool TranslatorVisitor::ERET() {
+    return options.system ? SystemInstruction(0xd69f03e0) : InterpretThisInstruction();
+}
+
+bool TranslatorVisitor::MSR_imm(Imm<3> op1, Imm<4> CRm, Imm<3> op2) {
+    if (!options.system) return InterpretThisInstruction();
+    return SystemInstruction(0xd500401f | (op1.ZeroExtend() << 16) |
+                             (CRm.ZeroExtend() << 8) | (op2.ZeroExtend() << 5));
+}
+
 bool TranslatorVisitor::MSR_reg(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3> op2, Reg Rt) {
     const auto sys_reg = concatenate(Imm<1>{1}, o0, CRn, op1, op2, CRm).ZeroExtend<SystemRegisterEncoding>();
+    if (options.system && sys_reg != SystemRegisterEncoding::NZCV &&
+        sys_reg != SystemRegisterEncoding::FPCR && sys_reg != SystemRegisterEncoding::FPSR) {
+        return SystemInstruction(0xd5100000 | concatenate(o0, op1, CRn, CRm, op2).ZeroExtend<u32>() << 5 |
+                                 static_cast<u32>(Rt));
+    }
     switch (sys_reg) {
     case SystemRegisterEncoding::FPCR:
         ir.SetFPCR(X(32, Rt));
@@ -138,6 +159,10 @@ bool TranslatorVisitor::MSR_reg(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, I
 
 bool TranslatorVisitor::MRS(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3> op2, Reg Rt) {
     const auto sys_reg = concatenate(Imm<1>{1}, o0, CRn, op1, op2, CRm).ZeroExtend<SystemRegisterEncoding>();
+    const auto system_read = [&] {
+        return SystemInstruction(0xd5300000 | concatenate(o0, op1, CRn, CRm, op2).ZeroExtend<u32>() << 5 |
+                                 static_cast<u32>(Rt));
+    };
     switch (sys_reg) {
     case SystemRegisterEncoding::ID_AA64ISAR1_EL1:
         if (!options.pauth) return InterpretThisInstruction();
@@ -175,13 +200,15 @@ bool TranslatorVisitor::MRS(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3
         X(32, Rt, ir.GetNZCVRaw());
         return true;
     case SystemRegisterEncoding::TPIDR_EL0:
+        if (options.system) return system_read();
         X(64, Rt, ir.GetTPIDR());
         return true;
     case SystemRegisterEncoding::TPIDRRO_EL0:
+        if (options.system) return system_read();
         X(64, Rt, ir.GetTPIDRRO());
         return true;
     }
-    return InterpretThisInstruction();
+    return options.system ? system_read() : InterpretThisInstruction();
 }
 
 }  // namespace Dynarmic::A64

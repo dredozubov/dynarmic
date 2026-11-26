@@ -338,6 +338,7 @@ if ("x86_64" IN_LIST ARCHITECTURE)
             backend/x64/a64_emit_x64_memory.cpp
             backend/x64/a64_interface.cpp
             backend/x64/a64_jitstate.cpp
+            backend/x64/a64_system.cpp
             backend/x64/a64_jitstate.h
         )
     endif()

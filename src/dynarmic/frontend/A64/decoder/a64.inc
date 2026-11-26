@@ -52,7 +52,7 @@ INST(BRK,                    "BRK",                                       "11010
 //INST(DCPS3,                  "DCPS3",                                     "11010100101iiiiiiiiiiiiiiii00011")
 
 // System
-//INST(MSR_imm,                "MSR (immediate)",                           "1101010100000ooo0100MMMMooo11111")
+INST(MSR_imm,                "MSR (immediate)",                           "1101010100000ooo0100MMMMooo11111")
 INST(HINT,                   "HINT",                                      "11010101000000110010MMMMooo11111")
 INST(NOP,                    "NOP",                                       "11010101000000110010000000011111")
 INST(YIELD,                  "YIELD",                                     "11010101000000110010000000111111")
@@ -112,7 +112,7 @@ INST(IC_IVAU,                "IC IVAU",                                   "11010
 INST(BLR,                    "BLR",                                       "1101011000111111000000nnnnn00000")
 INST(BR,                     "BR",                                        "1101011000011111000000nnnnn00000")
 //INST(DRPS,                   "DRPS",                                      "11010110101111110000001111100000")
-//INST(ERET,                   "ERET",                                      "11010110100111110000001111100000")
+INST(ERET,                   "ERET",                                      "11010110100111110000001111100000")
 INST(RET,                    "RET",                                       "1101011001011111000000nnnnn00000")
 INST(BLRA,                   "BLRAA, BLRAAZ, BLRAB, BLRABZ",              "1101011Z0011111100001Mnnnnnmmmmm") // ARMv8.3
 INST(BRA,                    "BRAA, BRAAZ, BRAB, BRABZ",                  "1101011Z0001111100001Mnnnnnmmmmm") // ARMv8.3
