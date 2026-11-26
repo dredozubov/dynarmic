@@ -478,6 +478,43 @@ TEST_CASE("A64 HVC exits at EL1 and vectors at EL0", "[a64][system]") {
     REQUIRE(jit.GetPC() == 0x400);
 }
 
+TEST_CASE("A64 system WFE honors the configured hint callback", "[a64][system]") {
+    using namespace Dynarmic;
+    struct HintEnv final : SystemTestEnv {
+        std::optional<A64::Exception> event;
+        u64 event_pc = 0;
+        void ExceptionRaised(u64 pc, A64::Exception exception) override {
+            event = exception;
+            event_pc = pc;
+        }
+    };
+    for (bool hook : {false, true}) {
+        CAPTURE(hook);
+        HintEnv env;
+        constexpr u64 start = 0x4000;
+        env.code_mem_start_address = start;
+        env.code_mem = {0xd503205f, 0x91000400}; // WFE; ADD x0,x0,#1
+        A64::UserConfig config{};
+        config.callbacks = &env;
+        config.system = &env.sys;
+        config.check_halt_on_memory_access = true;
+        config.hook_hint_instructions = hook;
+        A64::Jit jit(config);
+        jit.SetPC(start);
+        env.ticks_left = 1;
+        jit.Step();
+        REQUIRE(jit.GetPC() == start + 4);
+        REQUIRE(env.event.has_value() == hook);
+        if (hook) {
+            REQUIRE(*env.event == A64::Exception::WaitForEvent);
+            REQUIRE(env.event_pc == start);
+        }
+        env.ticks_left = 1;
+        jit.Step();
+        REQUIRE(jit.GetRegister(0) == 1);
+    }
+}
+
 namespace {
 class FetchContextEnv : public SystemTestEnv {
 public:

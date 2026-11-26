@@ -708,6 +708,7 @@ private:
             }
             A64::TranslationOptions topts;
             topts.define_unpredictable_behaviour = conf.define_unpredictable_behaviour;
+            topts.hook_hint_instructions = conf.hook_hint_instructions;
             topts.pauth = conf.pauth != nullptr;
             topts.system = conf.system != nullptr;
             topts.wall_clock_cntpct = conf.wall_clock_cntpct;
