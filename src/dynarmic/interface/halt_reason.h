@@ -14,6 +14,7 @@ enum class HaltReason : std::uint32_t {
     CacheInvalidation = 0x00000002,
     MemoryAbort = 0x00000004,
     PointerAuthenticationFault = 0x00000008,
+    Hypercall = 0x00000010,
     UserDefined1 = 0x01000000,
     UserDefined2 = 0x02000000,
     UserDefined3 = 0x04000000,

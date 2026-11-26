@@ -11,6 +11,11 @@ bool TranslatorVisitor::BRK(Imm<16> /*imm16*/) {
     return RaiseException(Exception::Breakpoint);
 }
 
+bool TranslatorVisitor::HVC(Imm<16> imm16) {
+    if (!options.system) return InterpretThisInstruction();
+    return SystemInstruction(0xd4000002 | (imm16.ZeroExtend<u32>() << 5));
+}
+
 bool TranslatorVisitor::SVC(Imm<16> imm16) {
     if (options.system) return SystemInstruction(0xd4000001 | (imm16.ZeroExtend<u32>() << 5));
     // x86Sim: guest→native thunks are "svc #i; ret". With fuse_svc_ret, peek the next insn; if it is RET X30,

@@ -83,6 +83,12 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
         TakeSynchronousException(pc, (0x15u << 26) | esr_il | ((instruction >> 5) & 0xffff));
         return;
     }
+    if ((instruction & 0xffe0001f) == 0xd4000002) { // HVC
+        if (!privileged) return undefined();
+        system->hypercall_imm = static_cast<u16>(instruction >> 5);
+        Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::Hypercall));
+        return;
+    }
     if (instruction == 0xd69f03e0) { // ERET
         if (!privileged) return undefined();
         const u32 saved = static_cast<u32>(system->spsr_el1);

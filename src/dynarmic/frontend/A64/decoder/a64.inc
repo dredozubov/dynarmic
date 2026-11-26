@@ -43,7 +43,7 @@ INST(B_cond,                 "B.cond",                                    "01010
 
 // Exception generation
 INST(SVC,                    "SVC",                                       "11010100000iiiiiiiiiiiiiiii00001")
-//INST(HVC,                    "HVC",                                       "11010100000iiiiiiiiiiiiiiii00010")
+INST(HVC,                    "HVC",                                       "11010100000iiiiiiiiiiiiiiii00010")
 //INST(SMC,                    "SMC",                                       "11010100000iiiiiiiiiiiiiiii00011")
 INST(BRK,                    "BRK",                                       "11010100001iiiiiiiiiiiiiiii00000")
 //INST(HLT,                    "HLT",                                       "11010100010iiiiiiiiiiiiiiii00000")

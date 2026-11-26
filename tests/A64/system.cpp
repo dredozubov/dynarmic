@@ -224,3 +224,26 @@ TEST_CASE("A64 x64 TLB hits use the current EL, access kind, PAN and generation"
     REQUIRE(env.writes == 2);
     REQUIRE(env.fetches == 3);
 }
+
+TEST_CASE("A64 HVC exits at EL1 and vectors at EL0", "[a64][system]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    env.code_mem = {0xd4024682, 0x14000000}; // HVC #0x1234; B .
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    env.ticks_left = 1;
+    REQUIRE(Has(jit.Step(), HaltReason::Hypercall));
+    REQUIRE(env.sys.hypercall_imm == 0x1234);
+    REQUIRE(jit.GetPC() == 4);
+    jit.SetPC(0);
+    jit.SetPstate(0);
+    env.ticks_left = 1;
+    REQUIRE_FALSE(Has(jit.Step(), HaltReason::Hypercall));
+    REQUIRE(env.sys.elr_el1 == 0);
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+    REQUIRE(jit.GetPC() == 0x400);
+}
