@@ -18,6 +18,17 @@ constexpr u32 Encoding(u32 op0, u32 op1, u32 crn, u32 crm, u32 op2) {
     return op0 << 14 | op1 << 11 | crn << 7 | crm << 3 | op2;
 }
 
+constexpr u32 CounterReadEnableMask(u32 encoding) {
+    switch (encoding) {
+    case Encoding(3, 3, 14, 0, 0): return 3; // CNTFRQ_EL0: either count enabled
+    case Encoding(3, 3, 14, 0, 1):           // CNTPCT_EL0
+    case Encoding(3, 3, 14, 0, 5): return 1; // CNTPCTSS_EL0
+    case Encoding(3, 3, 14, 0, 2):           // CNTVCT_EL0
+    case Encoding(3, 3, 14, 0, 6): return 2; // CNTVCTSS_EL0
+    default: return 0;
+    }
+}
+
 u64* StoredRegister(A64::SystemRegisters& sys, u32 encoding) {
     switch (encoding) {
     case Encoding(3, 3, 13, 0, 2): return &sys.tpidr_el0;
@@ -164,12 +175,31 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
         }
         return undefined();
     }
+    // The EL0 counter views share the host timebase; CNTKCTL_EL1 controls
+    // physical and virtual access independently. CNTFRQ is visible with either.
+    const u32 allow = CounterReadEnableMask(encoding);
+    if (read && allow != 0) {
+        const u32 op2 = encoding & 7;
+        if (!privileged && !(system->cntkctl_el1 & allow)) {
+            // ISS for a trapped MRS: Op0, Op2, Op1, CRn, Rt, CRm, direction.
+            const u32 iss = (3u << 20) | (op2 << 17) | (3u << 14) | (14u << 10) | (rt << 5) | 1u;
+            TakeSynchronousException(instruction_pc, (0x18u << 26) | esr_il | iss);
+            return;
+        }
+        const u64 value = op2 == 0 ? config.cntfrq_el0 : config.callbacks->GetCNTPCT();
+        if (rt != 31) reg[rt] = value;
+        return;
+    }
     const bool user_access = (encoding == Encoding(3, 3, 4, 2, 1) && (system->sctlr_el1 & (1u << 9))) ||
                              encoding == Encoding(3, 3, 13, 0, 2) ||
                              (read && encoding == Encoding(3, 3, 13, 0, 3));
     if (!privileged && !user_access) return undefined();
     u64 result = 0;
     switch (encoding) {
+    case Encoding(3, 0, 14, 1, 0): // CNTKCTL_EL1
+        result = system->cntkctl_el1;
+        if (!read) system->cntkctl_el1 = static_cast<u32>(source) & 0x203ffu; // EVNTIS and bits [9:0]
+        break;
     case Encoding(3, 0, 0, 6, 1): // ID_AA64ISAR1_EL1
         if (!read) return undefined();
         result = pauth ? ((5u << 8) | (1u << 28)) : 0;

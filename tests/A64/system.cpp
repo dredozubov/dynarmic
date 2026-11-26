@@ -101,6 +101,58 @@ TEST_CASE("A64 EL1 synchronous vectors and banked stack pointers", "[a64][system
     REQUIRE(env.sys.esr_el1 == 0x02000000);
 }
 
+TEST_CASE("A64 kernel counter control and EL0 counter traps", "[a64][system]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    env.code_mem = {
+        0xd538e109, 0xaa081128, 0xb2400d08, 0xd518e108, // XNU wfe_timeout_init
+        0xd53be043, 0xd53be026, 0xd53be004,             // CNTVCT x3, CNTPCT x6, CNTFRQ x4
+        0xd53be0c1, 0xd53be0a5, 0x14000000,             // CNTVCTSS x1, CNTPCTSS x5, B .
+    };
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    env.sys.vbar_el1 = 0x800;
+    const auto step_at = [&](u64 pc) {
+        jit.SetPC(pc);
+        env.ticks_left = 1;
+        jit.Step();
+    };
+    jit.SetPstate(5);
+    jit.SetRegister(8, 7);
+    for (u64 pc = 0; pc < 16; pc += 4) step_at(pc);
+    step_at(0);
+    REQUIRE(jit.GetRegister(9) == 0x7f);
+    jit.SetRegister(8, 2); // Permit virtual count only.
+    step_at(12);
+    jit.SetPstate(0);
+    step_at(16);
+    REQUIRE(jit.GetRegister(3) != 0);
+    step_at(24);
+    REQUIRE(jit.GetRegister(4) == config.cntfrq_el0);
+    step_at(28);
+    REQUIRE(jit.GetRegister(1) != 0);
+    step_at(20);
+    REQUIRE(jit.GetPC() == 0xc00);
+    REQUIRE(env.sys.elr_el1 == 20);
+    REQUIRE(env.sys.esr_el1 == 0x6232f8c1);
+    jit.SetRegister(8, ~u64{2}); // Permit physical count only; reserved bits read zero.
+    step_at(12);
+    step_at(0);
+    REQUIRE(jit.GetRegister(9) == 0x203fdu);
+    jit.SetPstate(0);
+    step_at(32);
+    REQUIRE(jit.GetRegister(5) != 0);
+    step_at(16);
+    REQUIRE(env.sys.esr_el1 == 0x6234f861);
+    jit.SetPstate(0);
+    step_at(12); // EL0 cannot change the controls.
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+    REQUIRE(env.sys.cntkctl_el1 == 0x203fdu);
+}
+
 TEST_CASE("A64 system cache maintenance and translated instructions", "[a64][system]") {
     using namespace Dynarmic;
     SystemTestEnv env;

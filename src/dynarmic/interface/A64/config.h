@@ -157,6 +157,7 @@ struct SystemRegisters {
     std::uint64_t esr_el1 = 0, far_el1 = 0;
     std::uint64_t ttbr0_el1 = 0, ttbr1_el1 = 0, tcr_el1 = 0;
     std::uint64_t sctlr_el1 = 0, mair_el1 = 0, mpidr_el1 = 0;
+    std::uint32_t cntkctl_el1 = 0;
     // On a failed data access the memory callback sets both fields, then
     // halts with MemoryAbort. The JIT supplies the precise faulting PC.
     struct Abort { std::uint64_t address; std::uint32_t syndrome; };

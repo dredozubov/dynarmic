@@ -177,6 +177,7 @@ bool TranslatorVisitor::MRS(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3
         X(64, Rt, ir.Imm64((5ULL << 8) | (1ULL << 28)));
         return true;
     case SystemRegisterEncoding::CNTFRQ_EL0:
+        if (options.system) return system_read();
         X(32, Rt, ir.GetCNTFRQ());
         return true;
     case SystemRegisterEncoding::CNTPCT_EL0:
@@ -189,6 +190,7 @@ bool TranslatorVisitor::MRS(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3
             ir.SetTerm(IR::Term::LinkBlock{*ir.current_location});
             return false;
         }
+        if (options.system) return system_read();
         X(64, Rt, ir.GetCNTPCT());
         return true;
     case SystemRegisterEncoding::CTR_EL0:
