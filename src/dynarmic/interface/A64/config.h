@@ -400,6 +400,10 @@ struct UserConfig {
     /// Enable the x64 AES-NI PAuth profile with per-vCPU keys and FPAC syndrome.
     PAuthState* pauth = nullptr;
     SystemRegisters* system = nullptr;
+    /// System callbacks select TTBR0 or TTBR1 by VA bit 55. A TTBR0 write
+    /// cannot change upper VA code, and SCTLR PAuth enable bits affect only
+    /// the runtime PAuth operations. Other callbacks retain full invalidation.
+    bool system_split_ttbr = false;
 };
 
 }  // namespace A64

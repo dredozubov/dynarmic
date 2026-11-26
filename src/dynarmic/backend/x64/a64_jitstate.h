@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 
 #include <mcl/stdint.hpp>
 
@@ -42,7 +43,8 @@ struct A64JitState {
     void SetPstate(u32 value);
     void TakeSynchronousException(u64 return_pc, u32 syndrome);
     void SystemInstruction(u64 instruction_pc, u32 instruction, const A64::UserConfig& config);
-    void InvalidateSystemCode();
+    void InvalidateSystemCode(bool lower_ttbr_only = false);
+    void SystemFetchFault(u64 fault_pc, const A64::UserConfig& config);
 
     alignas(16) std::array<u64, 64> vec{};  // Extension registers.
 
@@ -78,7 +80,11 @@ struct A64JitState {
     u64 GetUniqueHash() const noexcept {
         const u64 fpcr_u64 = static_cast<u64>(fpcr & A64::LocationDescriptor::fpcr_mask) << A64::LocationDescriptor::fpcr_shift;
         const u64 pc_u64 = pc & A64::LocationDescriptor::pc_mask;
-        return pc_u64 | fpcr_u64;
+        return pc_u64 | fpcr_u64 | SystemLocationKey();
+    }
+
+    u64 SystemLocationKey() const {
+        return (pstate_control & 4) ? A64::LocationDescriptor::el1_mask : 0;
     }
 
     // x86Sim: per-thread values that a shared translation cache (UserConfig::shared_translations) cannot bake into
@@ -105,7 +111,9 @@ struct A64JitState {
     A64::PAuthState* pauth = nullptr;
     A64::SystemRegisters* system = nullptr;
     u32 pstate_control = 0;
-    bool system_flush_pending = false;
+    enum class CodeFlush { None, Lower, All };
+    CodeFlush system_flush_pending = CodeFlush::None;
+    std::optional<u64> fetch_fault_pc;
 };
 
 #ifdef _MSC_VER

@@ -67,17 +67,33 @@ u64* StoredRegister(A64::SystemRegisters& sys, u32 encoding) {
 }
 } // namespace
 
-void A64JitState::InvalidateSystemCode() {
+void A64JitState::InvalidateSystemCode(bool lower_ttbr_only) {
     // VA-keyed blocks may only be reclaimed after leaving generated code.
     if (system->tlb) system->tlb->Select(system->translation_generation, pstate_control);
-    system_flush_pending = true;
+    if (system_flush_pending != CodeFlush::All)
+        system_flush_pending = lower_ttbr_only ? CodeFlush::Lower : CodeFlush::All;
     Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
+}
+
+void A64JitState::SystemFetchFault(u64 fault_pc, const A64::UserConfig& config) {
+    // A speculative translation or pretranslation can precede demand paging.
+    // Unlink all blocks covering the missing instruction before another retry.
+    fetch_fault_pc = fault_pc;
+    Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
+    if (config.callbacks->MemoryReadCode(fault_pc)) {
+        pc = fault_pc;
+    } else {
+        config.callbacks->ExceptionRaised(fault_pc, A64::Exception::NoExecuteFault);
+    }
 }
 
 void A64JitState::SetPstate(u32 value) {
     cpsr_nzcv = NZCV::ToX64(value);
     if (!system) return;
-    if (((value ^ pstate_control) & 4) && (system->sctlr_el1 & 1)) InvalidateSystemCode();
+    // Re-enter dispatch under the new EL, including when changed by a host
+    // callback. Both ELs' translations remain independently addressable.
+    if ((value ^ pstate_control) & 4)
+        Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
     if ((value ^ pstate_control) & 1) {
         if (pstate_control & 1) {
             system->sp_el1 = sp;
@@ -314,10 +330,13 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
         if (!read) {
             *slot = slot == &system->vbar_el1 ? source & ~u64{0x7ff} : source;
             if (pauth && slot == &system->sctlr_el1) pauth->sctlr = source;
-            if (result != *slot && (slot == &system->sctlr_el1 || slot == &system->tcr_el1 ||
+            constexpr u64 pauth_enables = (u64{1} << 31) | (u64{1} << 30) | (u64{1} << 27) | (u64{1} << 13);
+            const bool pauth_only = slot == &system->sctlr_el1 && config.system_split_ttbr &&
+                                    ((result ^ *slot) & ~pauth_enables) == 0;
+            if (result != *slot && !pauth_only && (slot == &system->sctlr_el1 || slot == &system->tcr_el1 ||
                 slot == &system->ttbr0_el1 || slot == &system->ttbr1_el1 || slot == &system->mair_el1)) {
                 ++system->translation_generation;
-                InvalidateSystemCode();
+                InvalidateSystemCode(config.system_split_ttbr && slot == &system->ttbr0_el1);
             }
         }
     }

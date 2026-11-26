@@ -109,3 +109,48 @@ TEST_CASE("A64 IMPDEF two-round AES pointer authentication", "[a64][pauth]") {
     jit.Step();
     REQUIRE(jit.GetRegister(0) == kernel);
 }
+
+TEST_CASE("A64 system SCTLR enable changes take effect in cached PAuth code", "[a64][system][pauth]") {
+    using namespace Dynarmic;
+    if (!Xbyak::util::Cpu{}.has(Xbyak::util::Cpu::tAESNI)) SKIP("requires AES-NI");
+    struct Env final : A64TestEnv {
+        unsigned sign_fetches = 0;
+        std::optional<u32> MemoryReadCode(u64 pc) override {
+            if (pc == 0) ++sign_fetches;
+            return A64TestEnv::MemoryReadCode(pc);
+        }
+    } env;
+    env.code_mem = {0xdac10020, 0xd5181002}; // PACIA x0,x1; MSR SCTLR_EL1,x2
+    A64::SystemRegisters sys;
+    A64::PAuthState pac;
+    pac.keys[0] = {0x123456789abcdef0ULL, 0x0fedcba987654321ULL};
+    sys.sctlr_el1 = pac.sctlr = 1 | (1ULL << 31);
+    A64::UserConfig config{};
+    config.system = &sys;
+    config.pauth = &pac;
+    config.callbacks = &env;
+    config.check_halt_on_memory_access = true;
+    config.system_split_ttbr = true;
+    A64::Jit jit(config);
+    const auto step = [&](u64 pc) {
+        jit.SetPC(pc);
+        env.ticks_left = 1;
+        jit.Step();
+    };
+    constexpr u64 ptr = 0xffffffe000123458;
+    constexpr u64 signed_ptr = 0x9ef4ffe000123458;
+    jit.SetRegister(0, ptr);
+    jit.SetRegister(1, 0xdead);
+    step(0);
+    REQUIRE(jit.GetRegister(0) == signed_ptr);
+    const u64 generation = sys.translation_generation;
+    for (bool enable : {false, true}) {
+        jit.SetRegister(2, 1 | (u64{enable} << 31));
+        step(4);
+        jit.SetRegister(0, ptr);
+        step(0);
+        REQUIRE(jit.GetRegister(0) == (enable ? signed_ptr : ptr));
+        REQUIRE(env.sign_fetches == 1);
+        REQUIRE(sys.translation_generation == generation);
+    }
+}

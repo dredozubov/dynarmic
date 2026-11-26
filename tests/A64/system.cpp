@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <initializer_list>
 #include <cstring>
+#include <map>
 
 #include <catch2/catch_test_macros.hpp>
 #include "A64/testenv.h"
@@ -475,4 +476,190 @@ TEST_CASE("A64 HVC exits at EL1 and vectors at EL0", "[a64][system]") {
     REQUIRE(env.sys.elr_el1 == 0);
     REQUIRE(env.sys.esr_el1 == 0x02000000);
     REQUIRE(jit.GetPC() == 0x400);
+}
+
+namespace {
+class FetchContextEnv : public SystemTestEnv {
+public:
+    static constexpr u64 target = 0x2000;
+    static constexpr u64 vectors = 0xffff'ffff'ffff'8000;
+    std::map<u64, u32> instructions;
+    std::map<u64, unsigned> fetches;
+    bool mapped = true;
+    bool privileged = false;
+    unsigned execute_faults = 0;
+
+    Dynarmic::A64::UserConfig config() {
+        Dynarmic::A64::UserConfig result{};
+        result.callbacks = this;
+        result.system = &sys;
+        result.system_split_ttbr = true;
+        result.check_halt_on_memory_access = true;
+        sys.sctlr_el1 = 1;
+        sys.tcr_el1 = 16 | (16u << 16);
+        sys.vbar_el1 = vectors;
+        instructions[vectors + 0x400] = 0xd69f03e0; // ERET to the faulting EL0 instruction.
+        return result;
+    }
+
+    std::optional<u32> MemoryReadCode(u64 pc) override {
+        ++fetches[pc];
+        if (pc == target) {
+            if (!mapped || (privileged && !(cpu->GetPstate() & 4))) return std::nullopt;
+            return sys.ttbr0_el1 ? 0xd2800041u : 0xd2800021u; // MOV x1,#2 or #1
+        }
+        if (auto it = instructions.find(pc); it != instructions.end()) return it->second;
+        return 0x14000000; // End the block with B .
+    }
+
+    void ExceptionRaised(u64 pc, Dynarmic::A64::Exception exception) override {
+        if (exception != Dynarmic::A64::Exception::NoExecuteFault) {
+            A64TestEnv::ExceptionRaised(pc, exception);
+            return;
+        }
+        ++execute_faults;
+        cpu->SetPC(pc);
+        const u32 syndrome = (cpu->GetPstate() & 4) ? 0x86000000u : 0x82000000u;
+        sys.data_abort = {pc, syndrome | (mapped ? 15u : 7u)};
+        cpu->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+    }
+
+    void run(u64 pc) {
+        cpu->SetPC(pc);
+        ticks_left = 12;
+        cpu->Run();
+    }
+
+    void step(u64 pc) {
+        cpu->SetPC(pc);
+        ticks_left = 1;
+        cpu->Step();
+    }
+};
+} // namespace
+
+TEST_CASE("A64 warmed privileged code is denied after ERET to the same VA at EL0", "[a64][system]") {
+    using namespace Dynarmic;
+    FetchContextEnv env;
+    A64::Jit jit(env.config());
+    env.cpu = &jit;
+    env.privileged = true;
+    jit.SetPstate(5);
+    env.run(env.target);
+    REQUIRE(jit.GetRegister(1) == 1);
+    const auto privileged_fetches = env.fetches[env.target];
+    env.run(env.target);
+    REQUIRE(env.fetches[env.target] == privileged_fetches);
+
+    // A round trip through an unrelated EL0 block must retain this EL1 translation.
+    constexpr u64 user_svc = 0x6000;
+    env.instructions[user_svc] = 0xd4001001; // SVC #0x80
+    env.sys.spsr_el1 = 0;
+    env.sys.elr_el1 = user_svc;
+    env.step(env.vectors + 0x400);
+    REQUIRE(jit.GetPC() == user_svc);
+    env.step(jit.GetPC());
+    REQUIRE(env.sys.esr_el1 == 0x56000080);
+    env.run(env.target);
+    REQUIRE(env.fetches[env.target] == privileged_fetches);
+
+    env.sys.spsr_el1 = 0;
+    env.sys.elr_el1 = env.target;
+    env.step(env.vectors + 0x400);
+    REQUIRE((jit.GetPstate() & 15) == 0);
+    REQUIRE(jit.GetPC() == env.target);
+    jit.SetRegister(1, 0xcafe);
+    env.run(jit.GetPC());
+    REQUIRE(env.execute_faults == 1);
+    REQUIRE(env.sys.elr_el1 == env.target);
+    REQUIRE(env.sys.far_el1 == env.target);
+    REQUIRE(env.sys.esr_el1 == 0x8200000f);
+    REQUIRE(jit.GetPC() == env.vectors + 0x400);
+    REQUIRE(jit.GetRegister(1) == 0xcafe);
+}
+
+TEST_CASE("A64 TTBR0 remap repatches a warmed branch from retained upper code", "[a64][system]") {
+    using namespace Dynarmic;
+    FetchContextEnv env;
+    constexpr u64 upper = 0xffff'ffff'ffff'e000;
+    constexpr u64 lower = 0x1000;
+    env.instructions[upper] = 0x14000c00; // B 0x1000, across the address wrap.
+    env.instructions[lower] = 0x14000400; // B 0x2000.
+    env.instructions[upper + 0x100] = 0xd5182007; // MSR TTBR0_EL1,x7.
+    A64::Jit jit(env.config());
+    env.cpu = &jit;
+    jit.SetPstate(5);
+    env.run(upper);
+    REQUIRE(jit.GetRegister(1) == 1);
+    const auto hot_fetches = env.fetches;
+    env.run(upper);
+    REQUIRE(env.fetches == hot_fetches);
+
+    jit.SetRegister(7, 0x4000);
+    env.step(upper + 0x100);
+    REQUIRE(env.sys.ttbr0_el1 == 0x4000);
+    jit.SetRegister(1, 0);
+    env.run(upper);
+    REQUIRE(jit.GetRegister(1) == 2);
+    REQUIRE(env.fetches[upper] == hot_fetches.at(upper));
+    REQUIRE(env.fetches[lower] > hot_fetches.at(lower));
+    REQUIRE(env.fetches[env.target] > hot_fetches.at(env.target));
+}
+
+TEST_CASE("A64 demand-resolved instruction page retries without replaying a block prefix", "[a64][system]") {
+    using namespace Dynarmic;
+    FetchContextEnv env;
+    constexpr u64 prefix = FetchContextEnv::target - 4;
+    env.instructions[prefix] = 0x91000400; // ADD x0,x0,#1, the last word of the preceding page.
+    env.mapped = false;
+    A64::Jit jit(env.config());
+    env.cpu = &jit;
+    jit.SetPstate(0);
+    env.run(prefix);
+    REQUIRE(jit.GetRegister(0) == 1);
+    REQUIRE(env.execute_faults == 1);
+    REQUIRE(env.sys.elr_el1 == env.target);
+    REQUIRE(env.sys.esr_el1 == 0x82000007);
+
+    // Retry once while still unmapped to compile a fault at the page entry itself.
+    env.step(env.vectors + 0x400);
+    REQUIRE(jit.GetPC() == env.target);
+    env.run(jit.GetPC());
+    REQUIRE(env.execute_faults == 2);
+    REQUIRE(jit.GetRegister(0) == 1);
+    REQUIRE(env.sys.elr_el1 == env.target);
+
+    env.mapped = true;
+    env.step(env.vectors + 0x400);
+    REQUIRE(jit.GetPC() == env.target);
+    env.run(jit.GetPC());
+    REQUIRE(jit.GetRegister(1) == 1);
+    REQUIRE(jit.GetRegister(0) == 1);
+    REQUIRE(env.execute_faults == 2);
+
+    // The old translation that began on the preceding page must work again too.
+    jit.SetRegister(1, 0);
+    env.run(prefix);
+    REQUIRE(jit.GetRegister(0) == 2);
+    REQUIRE(jit.GetRegister(1) == 1);
+    REQUIRE(env.execute_faults == 2);
+}
+
+TEST_CASE("A64 pretranslated missing code can become executable before first entry", "[a64][system]") {
+    using namespace Dynarmic;
+    FetchContextEnv env;
+    A64::Jit jit(env.config());
+    env.cpu = &jit;
+    env.mapped = false;
+    jit.Pretranslate(env.target);
+    REQUIRE(env.fetches[env.target] > 0);
+    env.mapped = true;
+    jit.SetPC(env.target);
+    env.ticks_left = 12;
+    if (Has(jit.Run(), HaltReason::CacheInvalidation)) {
+        REQUIRE(jit.GetPC() == env.target);
+        env.run(env.target);
+    }
+    REQUIRE(jit.GetRegister(1) == 1);
+    REQUIRE(env.execute_faults == 0);
 }

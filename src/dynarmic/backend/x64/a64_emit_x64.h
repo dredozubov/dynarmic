@@ -223,6 +223,7 @@ protected:
         return code.GetReturnFromRunCodeAddress();
     }
     FastDispatchEntry& (*fast_dispatch_table_lookup)(u64) = nullptr;
+    void EmitCurrentLocationDescriptor();
     void GenTerminalHandlers();
 
     // Microinstruction emitters

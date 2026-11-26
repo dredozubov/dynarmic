@@ -349,7 +349,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
     const A64::LocationDescriptor descriptor{block.Location()};
     const A64::LocationDescriptor end_location{block.EndLocation()};
 
-    const auto range = boost::icl::discrete_interval<u64>::closed(descriptor.PC(), end_location.PC() - 1);
+    const auto range = boost::icl::discrete_interval<u64>::closed(descriptor.PC(), end_location.AdvancePC(-4).PC() + 3);
     block_ranges.AddRange(range, descriptor);
 
     auto bd = RegisterBlock(descriptor, entrypoint, size);
@@ -2109,25 +2109,29 @@ void A64EmitX64::StoreGuestX(int guest, const Xbyak::Reg64& src) {
     }
 }
 
-void A64EmitX64::GenTerminalHandlers() {
-    // PC ends up in rdx, location_descriptor ends up in rbx
-    const auto calculate_location_descriptor = [this] {
-        // This calculation has to match up with A64::LocationDescriptor::UniqueHash
-        // TODO: Optimization is available here based on known state of fpcr.
-        code.mov(rdx, qword[r15 + JSO(pc)]);
-        code.mov(rcx, A64::LocationDescriptor::pc_mask);
-        code.and_(rcx, rdx);
-        code.mov(ebx, dword[r15 + JSO(fpcr)]);
-        code.and_(ebx, A64::LocationDescriptor::fpcr_mask);
-        code.shl(rbx, A64::LocationDescriptor::fpcr_shift);
+// Preserve the PC in rdx for unlinked dispatch. Match LocationDescriptor::UniqueHash.
+void A64EmitX64::EmitCurrentLocationDescriptor() {
+    code.mov(rdx, qword[r15 + JSO(pc)]);
+    code.mov(rcx, A64::LocationDescriptor::pc_mask);
+    code.and_(rcx, rdx);
+    code.mov(ebx, dword[r15 + JSO(fpcr)]);
+    code.and_(ebx, A64::LocationDescriptor::fpcr_mask);
+    code.shl(rbx, A64::LocationDescriptor::fpcr_shift);
+    code.or_(rbx, rcx);
+    if (conf.system) {
+        code.mov(ecx, dword[r15 + JSO(pstate_control)]);
+        code.and_(ecx, 4);
+        code.shl(rcx, A64::LocationDescriptor::el1_bit - 2);
         code.or_(rbx, rcx);
-    };
+    }
+}
 
+void A64EmitX64::GenTerminalHandlers() {
     Xbyak::Label fast_dispatch_cache_miss, rsb_cache_miss;
 
     code.align();
     terminal_handler_pop_rsb_hint = code.getCurr<const void*>();
-    calculate_location_descriptor();
+    EmitCurrentLocationDescriptor();
     Xbyak::Label rsb_gen_stale;
     if (conf.shared_translations && conf.HasOptimization(OptimizationFlag::FastDispatch)) {
         code.mov(rcx, qword[r15 + JSO(invalidate_gen_ptr)]);
@@ -2162,7 +2166,7 @@ void A64EmitX64::GenTerminalHandlers() {
     if (conf.HasOptimization(OptimizationFlag::FastDispatch)) {
         code.align();
         terminal_handler_fast_dispatch_hint = code.getCurr<const void*>();
-        calculate_location_descriptor();
+        EmitCurrentLocationDescriptor();
         code.L(rsb_cache_miss);
         // Prelude (before GetCodeBegin): not in the persistent slab; no reloc entry needed.
         code.mov(rsi, reinterpret_cast<u64>(fast_dispatch_table.data()));  // Perf 14: not r12 (pinned)
@@ -2696,6 +2700,16 @@ void A64EmitX64::EmitA64ExceptionRaised(A64EmitContext& ctx, IR::Inst* inst) {
     const u64 pc = args[0].GetImmediateU64();
     const u64 exception = args[1].GetImmediateU64();
     EmitPinnedStore();
+    if (conf.system && exception == static_cast<u64>(A64::Exception::NoExecuteFault)) {
+        code.lea(code.ABI_PARAM1, code.ptr[code.r15 - A64JitState::kR15Bias]);
+        code.mov(code.ABI_PARAM2, pc);
+        code.mov(code.ABI_PARAM3, reinterpret_cast<u64>(&conf));
+        code.CallFunction(+[](A64JitState* state, u64 va, const A64::UserConfig* config) {
+            state->SystemFetchFault(va, *config);
+        });
+        EmitPinnedLoad();
+        return;
+    }
     Devirtualize<&A64::UserCallbacks::ExceptionRaised>(conf.callbacks).EmitCall(code, [&](RegList param) {
         code.mov(param[0], pc);
         code.mov(param[1], exception);
@@ -2911,13 +2925,7 @@ void A64EmitX64::EmitTerminalImpl(IR::Term::PopRSBHint, IR::LocationDescriptor, 
     // of the time, a third of all mispredicts in a cold Settings launch). Same steps as GenTerminalHandlers'
     // handler; a stale generation or a mismatch goes to the shared handlers, which do the rest as before.
     if (conf.shared_translations && conf.HasOptimization(OptimizationFlag::FastDispatch)) {
-        code.mov(rdx, qword[r15 + JSO(pc)]);  // Perf 14: not rbp (pinned)
-        code.mov(rcx, A64::LocationDescriptor::pc_mask);
-        code.and_(rcx, rdx);
-        code.mov(ebx, dword[r15 + JSO(fpcr)]);
-        code.and_(ebx, A64::LocationDescriptor::fpcr_mask);
-        code.shl(rbx, A64::LocationDescriptor::fpcr_shift);
-        code.or_(rbx, rcx);
+        EmitCurrentLocationDescriptor();
         code.mov(rcx, qword[r15 + JSO(invalidate_gen_ptr)]);
         code.mov(rcx, qword[rcx]);
         code.cmp(rcx, qword[r15 + JSO(rsb_gen)]);

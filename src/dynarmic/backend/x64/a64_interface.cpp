@@ -235,12 +235,16 @@ public:
     ~Impl() = default;
 
     void Pretranslate(u64 location_descriptor) {
+        // System fetch callbacks use the current EL, including for pretranslation.
+        if (conf.system) {
+            location_descriptor = (location_descriptor & ~A64::LocationDescriptor::el1_mask) | jit_state.SystemLocationKey();
+        }
         GetBlock(IR::LocationDescriptor{location_descriptor});
     }
     bool PretranslateCollect(u64 location_descriptor, std::vector<u64>& successors) {
         const u64 before = shared ? shared->stats.blocks : 0;
         emitter.aot_successors = &successors;
-        GetBlock(IR::LocationDescriptor{location_descriptor});
+        Pretranslate(location_descriptor);
         emitter.aot_successors = nullptr;
         return !shared || shared->stats.blocks != before;
     }
@@ -378,7 +382,9 @@ public:
         if (fresh.system) {
             fresh.system->data_abort.reset();
             fresh.sp = fresh.system->sp_el0;
+            ++fresh.system->translation_generation;
             fresh.SetPstate(0x3c5);
+            fresh.InvalidateSystemCode();
         }
         fresh.tpidr_el0_ptr = jit_state.tpidr_el0_ptr;
         fresh.tpidrro_el0_ptr = jit_state.tpidrro_el0_ptr;
@@ -770,9 +776,17 @@ private:
 
             ClearHalt(HaltReason::CacheInvalidation);
 
-            if (jit_state.system_flush_pending) {
-                invalidate_entire_cache = true;
-                jit_state.system_flush_pending = false;
+            using Flush = A64JitState::CodeFlush;
+            using Range = boost::icl::discrete_interval<u64>;
+            if (jit_state.system_flush_pending == Flush::All) invalidate_entire_cache = true;
+            if (jit_state.system_flush_pending == Flush::Lower) {
+                // Stored PCs are sign-extended from 56 bits.
+                invalid_cache_ranges.add(Range::closed(0, (u64{1} << 55) - 1));
+            }
+            jit_state.system_flush_pending = Flush::None;
+            if (jit_state.fetch_fault_pc) {
+                invalid_cache_ranges.add(Range::closed(*jit_state.fetch_fault_pc, *jit_state.fetch_fault_pc));
+                jit_state.fetch_fault_pc.reset();
             }
             if (!invalidate_entire_cache && invalid_cache_ranges.empty()) {
                 return;
