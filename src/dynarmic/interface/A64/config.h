@@ -183,6 +183,9 @@ struct SystemRegisters {
     /// Optional per-vCPU RAM page cache. Set at Jit construction; keep it and
     /// its backing memory alive for the lifetime of the private translation cache.
     SystemTlb* tlb = nullptr;
+    /// Valid at a TLBI halt. The VA operand selects TTBR0 under the
+    /// issuer's current system_split_ttbr regime. ASID-only TLBI has no VA.
+    bool tlbi_lower_va = false;
 };
 
 struct UserConfig {

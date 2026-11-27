@@ -866,8 +866,19 @@ TEST_CASE("A64 lower VA TLBI invalidates both ELs and preserves unrelated upper 
     u32 insn = 0xd5088327; // TLBI VAE1IS,x7
     auto config = env.config();
     bool keep_upper = false;
+    bool remote_lower = false;
+    bool pending_full = false;
     SECTION("VAE1IS") { keep_upper = true; }
     SECTION("VALE1IS") { insn = 0xd50883a7; keep_upper = true; }
+    SECTION("VAAE1IS") { insn = 0xd5088367; operand &= (u64{1} << 44) - 1; keep_upper = true; }
+    SECTION("VAALE1IS") { insn = 0xd50883e7; operand &= (u64{1} << 44) - 1; keep_upper = true; }
+    SECTION("VAAE1IS with reserved ASID bits") { insn = 0xd5088367; }
+    SECTION("peer covers every eligible lower address") { remote_lower = true; keep_upper = true; }
+    SECTION("peer with narrower TTBR0 window") { remote_lower = true; env.sys.tcr_el1 += 1; }
+    SECTION("peer with different TTBR0 granule") { remote_lower = true; env.sys.tcr_el1 |= 1u << 14; }
+    SECTION("peer with disabled MMU") { remote_lower = true; env.sys.sctlr_el1 = 0; }
+    SECTION("peer without split contract") { remote_lower = true; config.system_split_ttbr = false; }
+    SECTION("peer already has a pending full clear") { remote_lower = true; pending_full = true; }
     SECTION("upper VA") { operand |= (u64{1} << 44) - (u64{1} << 36); }
     SECTION("noncanonical lower VA") { operand |= u64{1} << 39; }
     SECTION("generic callbacks") { config.system_split_ttbr = false; }
@@ -892,7 +903,13 @@ TEST_CASE("A64 lower VA TLBI invalidates both ELs and preserves unrelated upper 
     env.privileged = true;
     const auto gen = env.sys.translation_generation;
     jit.SetRegister(7, operand);
-    env.step(maintenance);
+    if (remote_lower) {
+        if (pending_full) jit.ClearCache();
+        REQUIRE(jit.InvalidateSystemTranslationsForLowerVA() == keep_upper);
+    } else {
+        env.step(maintenance);
+        if (insn != 0xd508711f) REQUIRE(env.sys.tlbi_lower_va == keep_upper);
+    }
     REQUIRE(env.sys.translation_generation == gen + (insn != 0xd508711f));
     jit.SetRegister(1, 0);
     env.run(upper);

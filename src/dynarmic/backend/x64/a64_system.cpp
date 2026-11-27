@@ -199,15 +199,17 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
             const u32 op2 = (instruction >> 5) & 7;
             if (!privileged || (crm != 3 && crm != 7) || op2 == 4 || op2 == 6 ||
                 (op2 == 0 && rt != 31)) return undefined();
-            // VAE1 and VALE1 encode VA[55:12] below TTL and ASID. With a
-            // canonical lower VA, an entry from TTBR1 cannot match. Evict
-            // all lower code since the old mapping may have been a block.
+            // VA and last-level variants select a VA in one or all ASIDs.
+            // Drop all lower code, including global mappings and old blocks.
+            // ASIDE1 has no VA; entries for its ASID may be in either half.
             const unsigned t0sz = system->tcr_el1 & 63;
             const u64 va_page = source & ((u64{1} << 44) - 1);
-            const bool lower_va = config.system_split_ttbr && (op2 == 1 || op2 == 5) &&
+            const bool va_operand = op2 == 1 || op2 == 5 || ((op2 == 3 || op2 == 7) && (source >> 48) == 0);
+            const bool lower_va = config.system_split_ttbr && va_operand &&
                                   (system->sctlr_el1 & 1) && ((system->tcr_el1 >> 14) & 3) == 0 &&
                                   ((source >> 44) & 15) == 0 && t0sz >= 16 && t0sz <= 48 &&
                                   va_page < (u64{1} << (64 - t0sz - 12));
+            system->tlbi_lower_va = lower_va;
             ++system->translation_generation;
             InvalidateSystemCode(lower_va);
             if (config.hook_tlbi) {

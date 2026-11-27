@@ -339,11 +339,18 @@ public:
         return DeliverAbort(hr);
     }
 
-    void InvalidateSystemTranslations() {
+    bool InvalidateSystemTranslations(bool lower_va = false) {
         ASSERT(jit_state.system && !is_executing);
-        ++jit_state.system->translation_generation;
-        jit_state.InvalidateSystemCode();
-        PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+        auto& sys = *jit_state.system;
+        ++sys.translation_generation;
+        // The operand is not retained across a coalesced broadcast. A 48-bit
+        // TTBR0 window covers every VA the 4 KiB issuer could have proven.
+        // Otherwise the receiving vCPU has to take the ordinary full flush.
+        const bool retain_upper = lower_va && conf.system_split_ttbr && (sys.sctlr_el1 & 1) &&
+                                  (sys.tcr_el1 & ((u64{3} << 14) | 63)) == 16;
+        jit_state.InvalidateSystemCode(retain_upper);
+        const bool flushed_all = PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+        return retain_upper && !flushed_all;
     }
 
     void ClearCache() {
@@ -786,7 +793,8 @@ private:
         }
     }
 
-    void PerformRequestedCacheInvalidation(HaltReason hr) {
+    // Return whether a full invalidation dominated any requested ranges.
+    bool PerformRequestedCacheInvalidation(HaltReason hr) {
         if (Has(hr, HaltReason::CacheInvalidation)) {
             std::unique_lock lock{invalidation_mutex};
 
@@ -807,7 +815,7 @@ private:
                 jit_state.fetch_fault_pc.reset();
             }
             if (!invalidate_entire_cache && invalid_cache_ranges.empty()) {
-                return;
+                return false;
             }
 
             jit_state.ResetRSB();
@@ -818,8 +826,11 @@ private:
                 emitter.InvalidateCacheRanges(invalid_cache_ranges);
             }
             invalid_cache_ranges.clear();
+            const bool flushed_all = invalidate_entire_cache;
             invalidate_entire_cache = false;
+            return flushed_all;
         }
+        return false;
     }
 
     bool is_executing = false;
@@ -1018,6 +1029,10 @@ void Jit::ClearCache() {
 
 void Jit::InvalidateSystemTranslations() {
     impl->InvalidateSystemTranslations();
+}
+
+bool Jit::InvalidateSystemTranslationsForLowerVA() {
+    return impl->InvalidateSystemTranslations(true);
 }
 
 void Jit::InvalidateCacheRange(u64 start_address, size_t length) {

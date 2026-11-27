@@ -120,6 +120,12 @@ public:
     /// Run/Step calls, before acknowledging a peer's inner-shareable TLBI.
     void InvalidateSystemTranslations();
 
+    /// As above, for a broadcast VA TLBI proven to select a canonical
+    /// TTBR0 address below 2^48 at the issuer. A compatible receiving Jit
+    /// may retain upper translated code. All data/fetch TLB entries retire.
+    /// Returns true if the receiver selected lower-only code invalidation.
+    bool InvalidateSystemTranslationsForLowerVA();
+
     /**
      * Invalidate the code cache at a range of addresses.
      * @param start_address The starting address of the range to invalidate.
