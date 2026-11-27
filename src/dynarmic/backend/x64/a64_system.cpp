@@ -183,14 +183,22 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
             return;
         }
         // VMALLE1, ASIDE1 and the VA / last-level forms, local or inner-shareable.
-        // A single PE can legally evict the entire translation cache for each.
         if (((instruction >> 12) & 0x7f) == 8) {
             const u32 crm = (instruction >> 8) & 15;
             const u32 op2 = (instruction >> 5) & 7;
             if (!privileged || (crm != 3 && crm != 7) || op2 == 4 || op2 == 6 ||
                 (op2 == 0 && rt != 31)) return undefined();
+            // VAE1 and VALE1 encode VA[55:12] below TTL and ASID. With a
+            // canonical lower VA, an entry from TTBR1 cannot match. Evict
+            // all lower code since the old mapping may have been a block.
+            const unsigned t0sz = system->tcr_el1 & 63;
+            const u64 va_page = source & ((u64{1} << 44) - 1);
+            const bool lower_va = config.system_split_ttbr && (op2 == 1 || op2 == 5) &&
+                                  (system->sctlr_el1 & 1) && ((system->tcr_el1 >> 14) & 3) == 0 &&
+                                  ((source >> 44) & 15) == 0 && t0sz >= 16 && t0sz <= 48 &&
+                                  va_page < (u64{1} << (64 - t0sz - 12));
             ++system->translation_generation;
-            InvalidateSystemCode();
+            InvalidateSystemCode(lower_va);
             return;
         }
         if ((instruction & ~31u) == 0xd50b7420) { // DC ZVA

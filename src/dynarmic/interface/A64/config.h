@@ -401,7 +401,7 @@ struct UserConfig {
     PAuthState* pauth = nullptr;
     SystemRegisters* system = nullptr;
     /// System callbacks select TTBR0 or TTBR1 by VA bit 55. A TTBR0 write
-    /// cannot change upper VA code, and SCTLR PAuth enable bits affect only
+    /// and lower-VA TLBI cannot change upper VA code. SCTLR PAuth enable bits affect only
     /// the runtime PAuth operations. Other callbacks retain full invalidation.
     bool system_split_ttbr = false;
 

@@ -643,6 +643,65 @@ TEST_CASE("A64 TTBR0 remap repatches a warmed branch from retained upper code", 
     REQUIRE(env.fetches[env.target] > hot_fetches.at(env.target));
 }
 
+TEST_CASE("A64 lower VA TLBI invalidates both ELs and preserves unrelated upper code", "[a64][system]") {
+    using namespace Dynarmic;
+    struct LeafEnv : FetchContextEnv {
+        bool remapped = false;
+        std::optional<u32> MemoryReadCode(u64 pc) override {
+            auto word = FetchContextEnv::MemoryReadCode(pc);
+            if (word && pc == target && remapped) return 0xd2800041; // MOV x1,#2
+            return word;
+        }
+    } env;
+    constexpr u64 upper = 0xffff'ffff'ffff'e000;
+    env.instructions[upper] = 0x14001000; // B 0x2000, a link from retained code.
+    constexpr u64 maintenance = upper + 0x100;
+    // Invalidate a different 4 KiB page in the same old 1 GiB block as target.
+    u64 operand = (u64{0x1234} << 48) | (0x1fffe000 >> 12);
+    u32 insn = 0xd5088327; // TLBI VAE1IS,x7
+    auto config = env.config();
+    bool keep_upper = false;
+    SECTION("VAE1IS") { keep_upper = true; }
+    SECTION("VALE1IS") { insn = 0xd50883a7; keep_upper = true; }
+    SECTION("upper VA") { operand |= (u64{1} << 44) - (u64{1} << 36); }
+    SECTION("noncanonical lower VA") { operand |= u64{1} << 39; }
+    SECTION("generic callbacks") { config.system_split_ttbr = false; }
+    SECTION("ASIDE1IS") { insn = 0xd5088347; operand &= u64{0xffff} << 48; }
+    SECTION("IALLUIS") { insn = 0xd508711f; }
+    env.instructions[maintenance] = insn;
+
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    jit.SetPstate(0);
+    env.run(env.target);
+    REQUIRE(jit.GetRegister(1) == 1);
+    jit.SetPstate(5);
+    env.run(upper);
+    REQUIRE(jit.GetRegister(1) == 1);
+    const unsigned upper_fetches = env.fetches.at(upper);
+    env.run(upper);
+    REQUIRE(env.fetches.at(upper) == upper_fetches);
+
+    // The replaced leaf has new instructions and no EL0 execute permission.
+    env.remapped = true;
+    env.privileged = true;
+    const auto gen = env.sys.translation_generation;
+    jit.SetRegister(7, operand);
+    env.step(maintenance);
+    REQUIRE(env.sys.translation_generation == gen + (insn != 0xd508711f));
+    jit.SetRegister(1, 0);
+    env.run(upper);
+    REQUIRE(jit.GetRegister(1) == 2);
+    REQUIRE((env.fetches.at(upper) == upper_fetches) == keep_upper);
+    jit.SetRegister(1, 0xcafe);
+    jit.SetPstate(0);
+    env.run(env.target);
+    REQUIRE(env.execute_faults == 1);
+    REQUIRE(env.sys.elr_el1 == env.target);
+    REQUIRE(env.sys.esr_el1 == 0x8200000f);
+    REQUIRE(jit.GetRegister(1) == 0xcafe);
+}
+
 TEST_CASE("A64 demand-resolved instruction page retries without replaying a block prefix", "[a64][system]") {
     using namespace Dynarmic;
     FetchContextEnv env;
