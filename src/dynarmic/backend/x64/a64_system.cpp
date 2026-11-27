@@ -210,6 +210,10 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
                                   va_page < (u64{1} << (64 - t0sz - 12));
             ++system->translation_generation;
             InvalidateSystemCode(lower_va);
+            if (config.hook_tlbi) {
+                const auto scope = crm == 3 ? HaltReason::InnerShareableTLBI : HaltReason::LocalTLBI;
+                Atomic::Or(&halt_reason, static_cast<u32>(scope));
+            }
             return;
         }
         if ((instruction & ~31u) == 0xd50b7420) { // DC ZVA

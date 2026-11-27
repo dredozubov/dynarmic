@@ -423,6 +423,7 @@ class TlbTestEnv : public SystemTestEnv {
 public:
     Dynarmic::A64::SystemTlb tlb;
     std::array<u8, 4096> data{};
+    u8* data_page = data.data();
     unsigned reads = 0, writes = 0, fetches = 0;
 
     std::optional<u32> MemoryReadCode(u64 va) override {
@@ -437,16 +438,16 @@ public:
         if ((va & 4095) > 4088) return 0xaabb; // Split access must take the callback.
         if (va == user_page && (cpu->GetPstate() & 0x400004) == 0x400004)
             return SystemTestEnv::MemoryRead64(va);
-        tlb.Fill(va, Dynarmic::A64::MemoryPermission::Read, data.data());
+        tlb.Fill(va, Dynarmic::A64::MemoryPermission::Read, data_page);
         u64 value;
-        std::memcpy(&value, data.data() + (va & 4095), sizeof(value));
+        std::memcpy(&value, data_page + (va & 4095), sizeof(value));
         return value;
     }
 
     void MemoryWrite64(u64 va, u64 value) override {
         ++writes;
-        tlb.Fill(va, Dynarmic::A64::MemoryPermission::Write, data.data());
-        std::memcpy(data.data() + (va & 4095), &value, sizeof(value));
+        tlb.Fill(va, Dynarmic::A64::MemoryPermission::Write, data_page);
+        std::memcpy(data_page + (va & 4095), &value, sizeof(value));
     }
 };
 }
@@ -503,6 +504,124 @@ TEST_CASE("A64 x64 TLB hits use the current EL, access kind, PAN and generation"
     REQUIRE(env.reads == 5);
     REQUIRE(env.writes == 2);
     REQUIRE(env.fetches == 3);
+}
+
+TEST_CASE("A64 TLBI reports local or inner-shareable scope before the next instruction", "[a64][system][tlbi]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    SECTION("default single-CPU configuration") {}
+    SECTION("report TLBI scope") { config.hook_tlbi = true; }
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    for (u32 crm : {3u, 7u}) {
+        for (u32 op2 : {0u, 1u, 2u, 3u, 5u, 7u}) {
+            const auto pc = env.code_mem.size() * 4;
+            const u32 rt = op2 == 0 ? 31 : 1;
+            env.code_mem.push_back(0xd5088000 | (crm << 8) | (op2 << 5) | rt);
+            env.code_mem.push_back(0x91000442); // ADD x2,x2,#1
+            env.code_mem.push_back(0xd4000022); // HVC #1
+            jit.SetPC(pc);
+            jit.SetRegister(2, 0);
+            env.ticks_left = 10;
+            const auto before = env.sys.translation_generation;
+            const auto hr = jit.Run();
+            CAPTURE(crm, op2);
+            REQUIRE(Has(hr, HaltReason::CacheInvalidation));
+            REQUIRE(Has(hr, HaltReason::InnerShareableTLBI) == (config.hook_tlbi && crm == 3));
+            REQUIRE(Has(hr, HaltReason::LocalTLBI) == (config.hook_tlbi && crm == 7));
+            REQUIRE(env.sys.translation_generation == before + 1);
+            REQUIRE(jit.GetPC() == pc + 4);
+            REQUIRE(jit.GetRegister(2) == 0);
+            env.ticks_left = 10;
+            REQUIRE(jit.Run() == HaltReason::Hypercall);
+            REQUIRE(jit.GetRegister(2) == 1);
+        }
+    }
+    const auto before = env.sys.translation_generation;
+    const auto invalid_pc = env.code_mem.size() * 4;
+    env.code_mem.push_back(0xd508839f); // Reserved op2=4 in the inner-shareable group.
+    jit.SetPC(invalid_pc);
+    env.ticks_left = 1;
+    REQUIRE(jit.Step() == HaltReason::Step);
+    REQUIRE(env.sys.elr_el1 == invalid_pc);
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+    REQUIRE(env.sys.translation_generation == before);
+    jit.SetPstate(0);
+    jit.SetPC(0); // A valid VMALLE1IS encoding at EL0 is undefined.
+    env.ticks_left = 1;
+    const auto denied = jit.Step();
+    REQUIRE(Has(denied, HaltReason::Step));
+    REQUIRE_FALSE(Has(denied, HaltReason::LocalTLBI | HaltReason::InnerShareableTLBI));
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+    REQUIRE(env.sys.translation_generation == before);
+}
+
+TEST_CASE("A64 owner synchronously retires a peer's data and linked code translations", "[a64][system][tlbi]") {
+    using namespace Dynarmic;
+    TlbTestEnv env;
+    env.code_mem.resize(1024, 0x14000000);
+    env.code_mem[0] = 0x14000008; // B 0x20
+    env.code_mem[8] = 0xf9400020; // LDR x0,[x1]
+    env.code_mem[9] = 0xf9000022; // STR x2,[x1]
+    env.code_mem[10] = 0xd2800023; // MOV x3,#1
+    env.sys.tlb = &env.tlb;
+    env.sys.sctlr_el1 = 1;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    jit.SetRegister(1, env.user_page);
+    jit.SetRegister(2, 42);
+    const auto run = [&](u32 el) {
+        jit.SetPstate(el);
+        jit.SetPC(0);
+        env.ticks_left = 10;
+        jit.Run();
+    };
+    for (u32 el : {0u, 5u}) {
+        run(el);
+        run(el);
+        REQUIRE(jit.GetRegister(0) == 42);
+        REQUIRE(jit.GetRegister(3) == 1);
+    }
+    const auto reads = env.reads;
+    const auto writes = env.writes;
+    const auto fetches = env.fetches;
+    const auto before = env.sys.translation_generation;
+    // Keep both old physical pages alive so stale direct links or TLB entries
+    // still lead to valid, observably wrong memory.
+    auto alternate_code = env.code_mem;
+    alternate_code[10] = 0xd2800043; // MOV x3,#2
+    env.code_mem.swap(alternate_code);
+    std::array<u8, 4096> replacement{};
+    replacement[0] = 77;
+    env.data_page = replacement.data();
+    jit.SetRegister(2, 99);
+    jit.HaltExecution(HaltReason::UserDefined1);
+    jit.InvalidateSystemTranslations();
+    REQUIRE(env.tlb.generation == before + 1);
+    REQUIRE(env.sys.translation_generation == before + 1);
+    jit.Pretranslate(0); // The peer can acknowledge before any further Run().
+    REQUIRE(env.fetches > fetches);
+    jit.SetPC(0);
+    REQUIRE(jit.Run() == HaltReason::UserDefined1);
+    REQUIRE(jit.GetPC() == 0);
+    run(5);
+    REQUIRE(jit.GetRegister(0) == 77);
+    REQUIRE(jit.GetRegister(3) == 2);
+    run(0);
+    REQUIRE(jit.GetRegister(0) == 99);
+    REQUIRE(jit.GetRegister(3) == 2);
+    REQUIRE(env.reads == reads + 2);
+    REQUIRE(env.writes == writes + 2);
+    REQUIRE(replacement[0] == 99);
+    REQUIRE(env.data[0] == 42);
 }
 
 TEST_CASE("A64 HVC exits at EL1 and vectors at EL0", "[a64][system]") {

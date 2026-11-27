@@ -417,6 +417,12 @@ struct UserConfig {
     /// changes to inactive mappings or instructions via TLBI, IC or host
     /// invalidation before execution resumes under the same TTBR0 and ASID.
     bool system_track_lower_ttbr0 = false;
+
+    /// On x64 in system mode, report a completed TLBI with LocalTLBI or
+    /// InnerShareableTLBI in addition to CacheInvalidation. The PC points to
+    /// the following instruction. For an inner-shareable operation the host
+    /// must synchronize peers before resuming this vCPU.
+    bool hook_tlbi = false;
 };
 
 }  // namespace A64

@@ -339,6 +339,13 @@ public:
         return DeliverAbort(hr);
     }
 
+    void InvalidateSystemTranslations() {
+        ASSERT(jit_state.system && !is_executing);
+        ++jit_state.system->translation_generation;
+        jit_state.InvalidateSystemCode();
+        PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+    }
+
     void ClearCache() {
         if (conf.shared_translations) {
             // Must use emitter.ClearCache() (O(map size) clear of descriptors/FD/block_ranges), not a
@@ -1007,6 +1014,10 @@ HaltReason Jit::Step() {
 
 void Jit::ClearCache() {
     impl->ClearCache();
+}
+
+void Jit::InvalidateSystemTranslations() {
+    impl->InvalidateSystemTranslations();
 }
 
 void Jit::InvalidateCacheRange(u64 start_address, size_t length) {

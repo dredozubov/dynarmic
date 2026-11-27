@@ -115,6 +115,11 @@ public:
      */
     void ClearCache();
 
+    /// Synchronously retire all data, fetch and compiled-code translations
+    /// of a private x64 system-mode Jit. Call on its owner thread between
+    /// Run/Step calls, before acknowledging a peer's inner-shareable TLBI.
+    void InvalidateSystemTranslations();
+
     /**
      * Invalidate the code cache at a range of addresses.
      * @param start_address The starting address of the range to invalidate.
