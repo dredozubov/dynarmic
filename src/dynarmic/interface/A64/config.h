@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -440,6 +441,12 @@ struct UserConfig {
     /// Jit is covered by lower_fetch_may_span_pages, including fetch TLB hits
     /// via their original fills. Otherwise a VA TLBI must retire all lower code.
     bool system_precise_lower_tlbi = false;
+
+    /// Optional private x64 system Jit checkpoint. The embedder owns this
+    /// word for the Jit's lifetime. A nonzero value returns from Run at the
+    /// next normal translated block entry with its PC and registers intact.
+    /// Step always executes its instruction. Only the embedder clears the word.
+    const std::atomic<std::uint32_t>* system_checkpoint_request = nullptr;
 
     /// On x64 in system mode, report a completed TLBI with LocalTLBI or
     /// InnerShareableTLBI in addition to CacheInvalidation. The PC points to

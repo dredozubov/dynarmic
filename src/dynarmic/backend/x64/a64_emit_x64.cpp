@@ -270,6 +270,15 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
     // Start emitting.
     code.align();
     const u8* const entrypoint = code.getCurr();
+    Xbyak::Label checkpoint;
+    const bool poll_checkpoint = conf.system && conf.system_checkpoint_request && !ctx.IsSingleStep();
+    if (poll_checkpoint) {
+        static_assert(std::atomic<u32>::is_always_lock_free && sizeof(std::atomic<u32>) == sizeof(u32));
+        // An aligned x86 load is an acquire load of the owner's request word.
+        code.mov(rax, reinterpret_cast<u64>(conf.system_checkpoint_request));
+        code.cmp(dword[rax], 0);
+        code.jne(checkpoint, code.T_NEAR);
+    }
 
     ASSERT(block.GetCondition() == IR::Cond::AL);
 
@@ -338,6 +347,15 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
     host_flags_hold_nzcv = false;
     host_zf_is_check_bit = false;
     code.int3();
+
+    if (poll_checkpoint) {
+        code.L(checkpoint);
+        // Direct links may not have spilled their successor PC. No guest IR
+        // or cycle charge for this block has executed at the entry poll.
+        code.mov(rax, ctx.Location().PC());
+        code.mov(qword[r15 + JSO(pc)], rax);
+        code.ForceReturnFromRunCode();
+    }
 
     for (auto& deferred_emit : ctx.deferred_emits) {
         deferred_emit();

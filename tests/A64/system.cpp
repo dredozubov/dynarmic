@@ -73,6 +73,114 @@ TEST_CASE("A64 system cached indirect branches and returns respect the cycle bud
     REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
 }
 
+TEST_CASE("A64 system checkpoint yields at precise warmed block entries", "[a64][system][tlbi]") {
+    using namespace Dynarmic;
+    struct WakeEnv final : SystemTestEnv {
+        std::atomic<u32> request{0};
+        bool publish = false;
+        bool fault = false;
+        unsigned completed_stores = 0;
+        void MemoryWrite64(u64 va, u64 value) override {
+            if (publish) request.store(1, std::memory_order_release);
+            if (fault) {
+                sys.data_abort = {va, 0x9600004f}; // EL1 write permission fault
+                cpu->HaltExecution(HaltReason::MemoryAbort);
+                return;
+            }
+            ++completed_stores;
+            A64TestEnv::MemoryWrite64(va, value);
+        }
+    } env;
+    constexpr u32 store = 0xf9000140; // STR x0,[x10]
+    constexpr u32 add1 = 0x91000421;  // ADD x1,x1,#1
+    constexpr u32 add2 = 0x91000442;  // ADD x2,x2,#1
+    constexpr u32 hvc = 0xd4000002;   // HVC #0
+    constexpr u64 address = 0x8000;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    bool enabled = true, same_block_hvc = false, fault = false;
+    unsigned retired = 3;
+    u64 successor = 16;
+    env.code_mem = {store, add1, 0x14000002, 0, add2, hvc}; // direct B from 8 to 16
+    SECTION("warmed direct link") {}
+    SECTION("warmed BR fast dispatch") { env.code_mem[2] = 0xd61f0160; } // BR x11
+    SECTION("warmed BLR fast dispatch") { env.code_mem[2] = 0xd63f0160; }
+    SECTION("warmed RET prediction") {
+        env.code_mem = {0x94000003, add2, hvc, store, add1, 0xd65f03c0}; // BL 12, callee RET to 4
+        retired = 4;
+        successor = 4;
+    }
+    SECTION("linked page fallthrough") {
+        env.code_mem_start_address = 0xff8;
+        env.code_mem = {store, add1, add2, hvc};
+        retired = 2;
+        successor = 0x1000;
+    }
+    SECTION("existing default config completes normally") { enabled = false; }
+    SECTION("simultaneous HVC remains visible") {
+        same_block_hvc = true;
+        env.code_mem[2] = hvc;
+    }
+    SECTION("simultaneous data abort retains its fault PC") { fault = true; }
+    if (enabled) config.system_checkpoint_request = &env.request;
+    env.sys.vbar_el1 = 0x4000;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    jit.SetRegister(0, 0x1234);
+    jit.SetRegister(10, address);
+    jit.SetRegister(11, successor);
+    const auto start = [&] {
+        jit.SetPC(env.code_mem_start_address);
+        jit.SetRegister(1, 0);
+        jit.SetRegister(2, 0);
+        env.ticks_left = 100;
+    };
+    // Warm both endpoints and the caller's return prediction before publishing.
+    for (int i = 0; i < 2; ++i) {
+        start();
+        REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+    }
+    start();
+    jit.SetRegister(0, 0x5678);
+    env.completed_stores = 0;
+    env.fault = fault;
+    env.publish = true;
+    const auto reason = jit.Run();
+    if (fault) {
+        REQUIRE(env.completed_stores == 0);
+        REQUIRE(env.sys.elr_el1 == env.code_mem_start_address);
+        REQUIRE(env.sys.far_el1 == address);
+        REQUIRE(env.sys.esr_el1 == 0x9600004f);
+        REQUIRE(jit.GetPC() == env.sys.vbar_el1 + 0x200);
+        REQUIRE(jit.GetRegister(1) == 0);
+        return;
+    }
+    REQUIRE(env.completed_stores == 1);
+    REQUIRE(env.A64TestEnv::MemoryRead64(address) == 0x5678);
+    REQUIRE(jit.GetRegister(1) == 1);
+    if (!enabled || same_block_hvc) {
+        REQUIRE(Has(reason, HaltReason::Hypercall));
+        REQUIRE(jit.GetPC() == (same_block_hvc ? 12 : successor + 8));
+        return;
+    }
+    REQUIRE(static_cast<u32>(reason) == 0);
+    REQUIRE(jit.GetPC() == successor);
+    REQUIRE(jit.GetRegister(2) == 0);
+    REQUIRE(env.ticks_left == 100 - retired);
+    // Holding the request yields again at exactly the same instruction.
+    REQUIRE(static_cast<u32>(jit.Run()) == 0);
+    REQUIRE(env.ticks_left == 100 - retired);
+    REQUIRE(jit.GetPC() == successor);
+    REQUIRE(Has(jit.Step(), HaltReason::Step));
+    REQUIRE(jit.GetPC() == successor + 4);
+    REQUIRE(jit.GetRegister(2) == 1);
+    env.request.store(0, std::memory_order_release);
+    REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+    REQUIRE(env.completed_stores == 1);
+}
+
 TEST_CASE("A64 EL1 synchronous vectors and banked stack pointers", "[a64][system]") {
     using namespace Dynarmic;
     SystemTestEnv env;
