@@ -657,15 +657,37 @@ void A64EmitX64::EmitA64AtomicCAS(A64EmitContext& ctx, IR::Inst* inst) {
 }
 
 void A64EmitX64::EmitA64AtomicCAS128(A64EmitContext& ctx, IR::Inst* inst) {
-    ASSERT_MSG(conf.fastmem_pointer, "CASP (128-bit) needs fastmem");
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (!conf.fastmem_pointer) {
+        constexpr size_t stack_space = 32 + ABI_SHADOW_SPACE;
+        ctx.reg_alloc.AllocStackSpace(stack_space);
+        const Xbyak::Xmm expected = ctx.reg_alloc.UseXmm(args[2]);
+        const Xbyak::Xmm desired = ctx.reg_alloc.UseXmm(args[3]);
+        code.movups(xword[rsp + ABI_SHADOW_SPACE], expected);
+        code.movups(xword[rsp + ABI_SHADOW_SPACE + 16], desired);
+        ctx.reg_alloc.Release(expected);
+        ctx.reg_alloc.Release(desired);
+
+        ctx.reg_alloc.HostCall(nullptr, {}, args[1]);
+        EmitPinnedStore();
+        code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
+        code.lea(code.ABI_PARAM3, ptr[rsp + ABI_SHADOW_SPACE]);
+        code.lea(code.ABI_PARAM4, ptr[rsp + ABI_SHADOW_SPACE + 16]);
+        code.CallFunction(conf.memory_compare_exchange_128);
+        EmitPinnedLoad();
+        code.movups(xmm0, xword[rsp + ABI_SHADOW_SPACE]);
+        ctx.reg_alloc.ReleaseStackSpace(stack_space);
+        EmitCheckMemoryAbort(ctx, inst);
+        ctx.reg_alloc.DefineValue(inst, xmm0);
+        return;
+    }
     ctx.reg_alloc.ScratchGpr(HostLoc::RAX);
     ctx.reg_alloc.ScratchGpr(HostLoc::RBX);
     ctx.reg_alloc.ScratchGpr(HostLoc::RCX);
     ctx.reg_alloc.ScratchGpr(HostLoc::RDX);
-    const Xbyak::Xmm expected = ctx.reg_alloc.UseXmm(args[1]);
-    const Xbyak::Xmm desired = ctx.reg_alloc.UseXmm(args[2]);
-    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[0]);
+    const Xbyak::Xmm expected = ctx.reg_alloc.UseXmm(args[2]);
+    const Xbyak::Xmm desired = ctx.reg_alloc.UseXmm(args[3]);
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[1]);
     StripTag(code, vaddr);
     const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm();
 

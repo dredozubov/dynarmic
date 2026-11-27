@@ -404,6 +404,13 @@ struct UserConfig {
     /// cannot change upper VA code, and SCTLR PAuth enable bits affect only
     /// the runtime PAuth operations. Other callbacks retain full invalidation.
     bool system_split_ttbr = false;
+
+    /// x64 CASP without fastmem. Atomically compare and exchange 16 guest bytes
+    /// with acquire/release ordering, returning the observed pair in expected.
+    /// Check alignment and write access even on mismatch. On a fault, signal
+    /// MemoryAbort with check_halt_on_memory_access enabled. If omitted, CASP
+    /// without fastmem is passed to InterpreterFallback.
+    void (*memory_compare_exchange_128)(UserCallbacks*, VAddr, Vector& expected, const Vector& desired) = nullptr;
 };
 
 }  // namespace A64

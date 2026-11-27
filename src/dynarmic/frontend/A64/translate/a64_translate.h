@@ -46,6 +46,7 @@ struct TranslationOptions {
     bool fuse_svc_ret = false;
     bool pauth = false;
     bool system = false;
+    bool native_casp128 = true;
 };
 
 /**

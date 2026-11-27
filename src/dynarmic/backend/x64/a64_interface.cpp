@@ -711,6 +711,7 @@ private:
             topts.hook_hint_instructions = conf.hook_hint_instructions;
             topts.pauth = conf.pauth != nullptr;
             topts.system = conf.system != nullptr;
+            topts.native_casp128 = conf.fastmem_pointer.has_value() || conf.memory_compare_exchange_128 != nullptr;
             topts.wall_clock_cntpct = conf.wall_clock_cntpct;
             topts.memory_read_code = get_code;
             topts.fuse_svc_ret = conf.fuse_svc_ret;

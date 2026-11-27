@@ -199,7 +199,7 @@ IR::U64 IREmitter::AtomicCAS(const IR::U64& vaddr, const IR::U64& expected, cons
 }
 
 IR::U128 IREmitter::AtomicCAS128(const IR::U64& vaddr, const IR::U128& expected, const IR::U128& desired) {
-    return Inst<IR::U128>(Opcode::A64AtomicCAS128, vaddr, expected, desired);
+    return Inst<IR::U128>(Opcode::A64AtomicCAS128, ImmCurrentLocationDescriptor(), vaddr, expected, desired);
 }
 
 IR::U32 IREmitter::GetW(Reg reg) {

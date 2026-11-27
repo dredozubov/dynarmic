@@ -173,7 +173,7 @@ TEST_CASE("A64: CAS", "[a64][lse]") {
 }
 
 TEST_CASE("A64: CASP", "[a64][lse]") {
-    for (bool fastmem : {true}) {  // 128-bit CASP needs fastmem; the 32-bit pair also runs on the fallback below
+    for (bool fastmem : {true}) {  // Both pair widths on fastmem.
         for (u32 sz = 0; sz < 2; sz++) {
             for (bool match : {true, false}) {
                 const u64 lo = 0x1111222233334444ULL, hi = 0x5555666677778888ULL;
@@ -225,6 +225,119 @@ TEST_CASE("A64: CASP", "[a64][lse]") {
     CHECK(r.x[5] == 2);
     CHECK(r.mem[0] == 7);
     CHECK(r.mem[4] == 8);
+}
+
+TEST_CASE("A64 callback CASP returns the observed pair and preserves registers on abort", "[a64][system][lse]") {
+    struct Env : A64TestEnv {
+        A64::SystemRegisters sys;
+        A64::Jit* cpu = nullptr;
+        Vector cell{};
+        Vector compared{}, replacement{};
+        u64 address = 0;
+        unsigned calls = 0;
+        bool fault = false;
+        size_t interpreted = 0;
+
+        static void Exchange(A64::UserCallbacks* cb, A64::VAddr va, Vector& expected, const Vector& desired) {
+            auto& env = *static_cast<Env*>(cb);
+            ++env.calls;
+            env.address = va;
+            env.compared = expected;
+            env.replacement = desired;
+            if (env.fault) {
+                env.sys.data_abort = {va, 0x9600004f};
+                env.cpu->HaltExecution(HaltReason::MemoryAbort);
+                expected = {0xdead, 0xbeef};  // A faulting callback has no result.
+                return;
+            }
+            const Vector observed = env.cell;
+            if (observed == expected)
+                env.cell = desired;
+            expected = observed;
+        }
+
+        void InterpreterFallback(u64 pc, size_t count) override {
+            interpreted += count;
+            cpu->SetPC(pc + 4 * count);
+            cpu->HaltExecution(HaltReason::UserDefined1);
+        }
+    } env;
+
+    constexpr u64 pc = 0x8000;
+    constexpr u64 va = 0xab00000000001000;  // The embedder sees the original VA.
+    const Vector observed{va, 0x2233445566778899};
+    const Vector desired{0x100, 0x200};
+    Vector expected = observed;
+    Vector replacement = desired;
+    unsigned base = 1;
+    unsigned target = 6;
+    bool interpret = false;
+
+    SECTION("matched pair") {}
+    SECTION("mismatching high lane returns both observed lanes") { expected[1] ^= 1; }
+    SECTION("address overlaps the comparison pair") { base = 4; }
+    SECTION("comparison and replacement pairs overlap") {
+        target = 4;
+        replacement = expected;
+    }
+    SECTION("replacement pair ends in XZR") {
+        target = 30;
+        replacement[1] = 0;
+    }
+    SECTION("fault on a mismatching comparison") {
+        expected[0] ^= 1;
+        env.fault = true;
+    }
+    SECTION("missing callback delegates one instruction") { interpret = true; }
+
+    env.cell = observed;
+    env.code_mem_start_address = pc;
+    env.code_mem = {0x91000508, EncCasp(1, 1, 1, 4, base, target), 0x91000529, 0x14000000};  // ADD X8, CASPAL, ADD X9, B .
+    A64::UserConfig config{&env};
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    if (!interpret)
+        config.memory_compare_exchange_128 = &Env::Exchange;
+    A64::Jit jit{config};
+    env.cpu = &jit;
+    env.sys.vbar_el1 = 0x1000;
+    jit.SetPstate(5);
+    jit.SetRegister(base, va);
+    jit.SetRegister(4, expected[0]);
+    jit.SetRegister(5, expected[1]);
+    jit.SetRegister(target, replacement[0]);
+    if (target != 30)
+        jit.SetRegister(target + 1, replacement[1]);
+    jit.SetPC(pc);
+    env.ticks_left = 4;
+    jit.Run();
+
+    REQUIRE(jit.GetRegister(8) == 1);
+    if (interpret) {
+        REQUIRE(env.interpreted == 1);
+        REQUIRE(env.calls == 0);
+        REQUIRE(jit.GetPC() == pc + 8);
+        return;
+    }
+    REQUIRE(env.calls == 1);
+    REQUIRE(env.address == va);
+    REQUIRE(env.compared == expected);
+    REQUIRE(env.replacement == replacement);
+    if (env.fault) {
+        REQUIRE(env.sys.elr_el1 == pc + 4);
+        REQUIRE(env.sys.far_el1 == va);
+        REQUIRE(env.sys.esr_el1 == 0x9600004f);
+        REQUIRE(jit.GetPC() == env.sys.vbar_el1 + 0x200);
+        REQUIRE(jit.GetRegister(4) == expected[0]);
+        REQUIRE(jit.GetRegister(5) == expected[1]);
+        REQUIRE(jit.GetRegister(9) == 0);
+        REQUIRE(env.cell == observed);
+    } else {
+        REQUIRE(jit.GetRegister(4) == observed[0]);
+        REQUIRE(jit.GetRegister(5) == observed[1]);
+        REQUIRE(jit.GetRegister(9) == 1);
+        REQUIRE(env.cell == (expected == observed ? replacement : observed));
+    }
 }
 
 TEST_CASE("A64: LDAPR", "[a64][rcpc]") {

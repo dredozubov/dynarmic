@@ -58,6 +58,9 @@ bool TranslatorVisitor::CASP(bool sz, bool, Reg Rs, bool, Reg Rn, Reg Rt) {
     if ((static_cast<size_t>(Rs) & 1) || (static_cast<size_t>(Rt) & 1)) {
         return UnallocatedEncoding();
     }
+    if (sz && !options.native_casp128) {
+        return InterpretThisInstruction();
+    }
     const IR::U64 address = AtomicAddress(*this, Rn);
     if (!sz) {
         const IR::U64 expected = ir.Pack2x32To1x64(ir.GetW(Rs), ir.GetW(Rs + 1));

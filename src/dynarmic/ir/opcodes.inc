@@ -763,7 +763,7 @@ A64OPC(ExclusiveWriteMemory128,                             U32,            U64,
 A64OPC(AtomicRMW,                                           U64,            U64,            U64,            U8                              )
 // (vaddr, expected, desired, log2size) -> old value zero-extended
 A64OPC(AtomicCAS,                                           U64,            U64,            U64,            U64,            U8              )
-A64OPC(AtomicCAS128,                                        U128,           U64,            U128,           U128                            )
+A64OPC(AtomicCAS128,                                        U128,           U64,            U64,            U128,           U128            )
 
 // Coprocessor
 A32OPC(CoprocInternalOperation,                             Void,           CoprocInfo                                                      )
