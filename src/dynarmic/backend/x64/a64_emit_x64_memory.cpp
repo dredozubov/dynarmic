@@ -557,20 +557,23 @@ void StripTag(BlockOfCode& code, const Xbyak::Reg64& vaddr) {
 
 void A64EmitX64::EmitA64AtomicRMW(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-    const u8 imm = args[2].GetImmediateU8();
+    const u8 imm = args[3].GetImmediateU8();
     const size_t log2 = imm & 0xf;
     const unsigned op = imm >> 4;
 
     if (!conf.fastmem_pointer) {
-        ctx.reg_alloc.HostCall(inst, {}, args[0], args[1], args[2]);
+        ctx.reg_alloc.HostCall(inst, {}, args[1], args[2], args[3]);
         code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
-        code.CallFunction(&AtomicRMWFallback);
+        EmitPinnedStore();
+        code.CallFunction(conf.memory_atomic_rmw ? conf.memory_atomic_rmw : &AtomicRMWFallback);
+        EmitPinnedLoad();
+        EmitCheckMemoryAbort(ctx, inst);
         return;
     }
 
     if (op == 0 || op == 8) {
-        const Xbyak::Reg64 value = ctx.reg_alloc.UseScratchGpr(args[1]);
-        const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[0]);
+        const Xbyak::Reg64 value = ctx.reg_alloc.UseScratchGpr(args[2]);
+        const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[1]);
         StripTag(code, vaddr);
         const auto mem = SizedPtr(code, log2, FastmemBase(conf, vaddr));
         if (op == 0) {
@@ -585,8 +588,8 @@ void A64EmitX64::EmitA64AtomicRMW(A64EmitContext& ctx, IR::Inst* inst) {
     }
 
     ctx.reg_alloc.ScratchGpr(HostLoc::RAX);
-    const Xbyak::Reg64 operand = ctx.reg_alloc.UseScratchGpr(args[1]);
-    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[0]);
+    const Xbyak::Reg64 operand = ctx.reg_alloc.UseScratchGpr(args[2]);
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[1]);
     StripTag(code, vaddr);
     const Xbyak::Reg64 tmp = ctx.reg_alloc.ScratchGpr();
     const Xbyak::Reg64 cur = ctx.reg_alloc.ScratchGpr();
@@ -634,27 +637,34 @@ void A64EmitX64::EmitA64AtomicRMW(A64EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.DefineValue(inst, rax);
 }
 
-void A64EmitX64::EmitA64AtomicCAS(A64EmitContext& ctx, IR::Inst* inst) {
+void A64EmitX64::EmitAtomicCAS(A64EmitContext& ctx, IR::Inst* inst, size_t log2) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-    const size_t log2 = args[3].GetImmediateU8();
 
     if (!conf.fastmem_pointer) {
-        ctx.reg_alloc.HostCall(inst, {}, args[0], args[1], args[2]);
+        ctx.reg_alloc.HostCall(inst, {}, args[1], args[2], args[3]);
         code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
         code.mov(code.ABI_PARAM5, log2);
-        code.CallFunction(&AtomicCASFallback);
+        EmitPinnedStore();
+        code.CallFunction(conf.memory_atomic_cas ? conf.memory_atomic_cas : &AtomicCASFallback);
+        EmitPinnedLoad();
+        EmitCheckMemoryAbort(ctx, inst);
         return;
     }
 
-    ctx.reg_alloc.UseScratch(args[1], HostLoc::RAX);
-    const Xbyak::Reg64 desired = ctx.reg_alloc.UseGpr(args[2]);
-    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[0]);
+    ctx.reg_alloc.UseScratch(args[2], HostLoc::RAX);
+    const Xbyak::Reg64 desired = ctx.reg_alloc.UseGpr(args[3]);
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseScratchGpr(args[1]);
     StripTag(code, vaddr);
     code.lock();
     code.cmpxchg(SizedPtr(code, log2, FastmemBase(conf, vaddr)), SizedReg(desired, log2));
     Extend(code, rax, rax, log2, false);
     ctx.reg_alloc.DefineValue(inst, rax);
 }
+
+void A64EmitX64::EmitA64AtomicCAS8(A64EmitContext& ctx, IR::Inst* inst) { EmitAtomicCAS(ctx, inst, 0); }
+void A64EmitX64::EmitA64AtomicCAS16(A64EmitContext& ctx, IR::Inst* inst) { EmitAtomicCAS(ctx, inst, 1); }
+void A64EmitX64::EmitA64AtomicCAS32(A64EmitContext& ctx, IR::Inst* inst) { EmitAtomicCAS(ctx, inst, 2); }
+void A64EmitX64::EmitA64AtomicCAS64(A64EmitContext& ctx, IR::Inst* inst) { EmitAtomicCAS(ctx, inst, 3); }
 
 void A64EmitX64::EmitA64AtomicCAS128(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);

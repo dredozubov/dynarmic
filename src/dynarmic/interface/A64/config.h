@@ -423,6 +423,22 @@ struct UserConfig {
     /// the following instruction. For an inner-shareable operation the host
     /// must synchronize peers before resuming this vCPU.
     bool hook_tlbi = false;
+
+    /// Optionally implement exclusive operations in the backing memory's
+    /// physical address space. Callbacks own reservation invalidation on all
+    /// writes and return false for an unsuccessful store. The JIT continues
+    /// to enforce the local CLREX/exception state.
+    struct ExclusiveCallbacks {
+        void (*read)(UserCallbacks*, VAddr, void* value, std::size_t bytes);
+        bool (*write)(UserCallbacks*, VAddr, const void* value, std::size_t bytes);
+    };
+    const ExclusiveCallbacks* memory_exclusive = nullptr;
+
+    /// Optional synchronized scalar LSE operations for callback memory.
+    /// RMW's immediate is (operation << 4) | log2(bytes) as encoded by
+    /// AtomicMemOp, with operation 8 for SWP. Both return the old value.
+    std::uint64_t (*memory_atomic_rmw)(UserCallbacks*, VAddr, std::uint64_t operand, std::uint64_t immediate) = nullptr;
+    std::uint64_t (*memory_atomic_cas)(UserCallbacks*, VAddr, std::uint64_t expected, std::uint64_t desired, std::uint64_t log2_bytes) = nullptr;
 };
 
 }  // namespace A64

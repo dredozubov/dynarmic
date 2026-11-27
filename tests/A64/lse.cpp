@@ -340,6 +340,59 @@ TEST_CASE("A64 callback CASP returns the observed pair and preserves registers o
     }
 }
 
+TEST_CASE("A64 scalar LSE callback aborts before register writeback", "[a64][system][lse]") {
+    struct Env : A64TestEnv {
+        A64::SystemRegisters sys;
+        A64::Jit* cpu = nullptr;
+        u64 operation{}, old{}, replacement{};
+        unsigned calls = 0;
+        u64 Abort(u64 va) {
+            ++calls;
+            sys.data_abort = {va, 0x9600004f};
+            cpu->HaltExecution(HaltReason::MemoryAbort);
+            return 0xdead;
+        }
+    } env;
+    A64::UserConfig config{&env};
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    config.memory_atomic_cas = [](A64::UserCallbacks* cb, u64 va, u64 expected, u64 desired, u64 log2) {
+        auto& e = *static_cast<Env*>(cb);
+        e.old = expected; e.replacement = desired; e.operation = log2;
+        return e.Abort(va);
+    };
+    config.memory_atomic_rmw = [](A64::UserCallbacks* cb, u64 va, u64 operand, u64 imm) {
+        auto& e = *static_cast<Env*>(cb);
+        e.replacement = operand; e.operation = imm;
+        return e.Abort(va);
+    };
+    bool cas = true;
+    SECTION("CASAL word") {}
+    SECTION("LDEORAL word") { cas = false; }
+    constexpr u64 pc = 0x8000;
+    env.code_mem_start_address = pc;
+    env.code_mem = {0x91000508, cas ? EncCas(2, 1, 1, 4, 1, 6) : EncLdOp(2, 0, 2, 1, 1, 6, 1, 4), 0x91000529, 0x14000000};
+    A64::Jit jit{config};
+    env.cpu = &jit;
+    env.sys.vbar_el1 = 0x1000;
+    jit.SetPstate(5);
+    jit.SetPC(pc);
+    jit.SetRegister(1, kData);
+    jit.SetRegister(4, 99);
+    jit.SetRegister(6, 123);
+    env.ticks_left = 4;
+    jit.Run();
+    REQUIRE(env.calls == 1);
+    REQUIRE(env.operation == (cas ? 2 : 0x22));
+    REQUIRE(env.old == (cas ? 99 : 0));
+    REQUIRE(env.replacement == 123);
+    REQUIRE(env.sys.far_el1 == kData);
+    REQUIRE(env.sys.elr_el1 == pc + 4);
+    REQUIRE(jit.GetRegister(4) == 99);
+    REQUIRE(jit.GetRegister(8) == 1);
+    REQUIRE(jit.GetRegister(9) == 0);
+}
+
 TEST_CASE("A64: LDAPR", "[a64][rcpc]") {
     for (bool fastmem : {true, false}) {
         for (u32 size = 0; size < 4; size++) {

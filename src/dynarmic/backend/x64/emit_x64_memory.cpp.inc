@@ -250,7 +250,7 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
 
 template<std::size_t bitsize, auto callback>
 void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
-    ASSERT(conf.global_monitor != nullptr);
+    ASSERT(conf.global_monitor || HasExclusiveCallbacks(conf));
     ASSERT_MSG(!SharedTranslations(conf), "shared translations need fastmem_exclusive_access");
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
@@ -267,7 +267,7 @@ void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
         }
         code.CallLambda(
             [](AxxUserConfig& conf, Axx::VAddr vaddr) -> T {
-                return conf.global_monitor->ReadAndMark<T>(conf.processor_id, vaddr, [&]() -> T {
+                return ReadExclusiveCallback<T>(conf, vaddr, [&]() -> T {
                     return (conf.callbacks->*callback)(vaddr);
                 });
             });
@@ -287,7 +287,7 @@ void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
         }
         code.CallLambda(
             [](AxxUserConfig& conf, Axx::VAddr vaddr, Vector& ret) {
-                ret = conf.global_monitor->ReadAndMark<Vector>(conf.processor_id, vaddr, [&]() -> Vector {
+                ret = ReadExclusiveCallback<Vector>(conf, vaddr, [&]() -> Vector {
                     return (conf.callbacks->*callback)(vaddr);
                 });
             });
@@ -302,7 +302,7 @@ void AxxEmitX64::EmitExclusiveReadMemory(AxxEmitContext& ctx, IR::Inst* inst) {
 
 template<std::size_t bitsize, auto callback>
 void AxxEmitX64::EmitExclusiveWriteMemory(AxxEmitContext& ctx, IR::Inst* inst) {
-    ASSERT(conf.global_monitor != nullptr);
+    ASSERT(conf.global_monitor || HasExclusiveCallbacks(conf));
     ASSERT_MSG(!SharedTranslations(conf), "shared translations need fastmem_exclusive_access");
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
@@ -328,7 +328,7 @@ void AxxEmitX64::EmitExclusiveWriteMemory(AxxEmitContext& ctx, IR::Inst* inst) {
 
         code.CallLambda(
             [](AxxUserConfig& conf, Axx::VAddr vaddr, T value) -> u32 {
-                return conf.global_monitor->DoExclusiveOperation<T>(conf.processor_id, vaddr,
+                return WriteExclusiveCallback<T>(conf, vaddr, value,
                                                                     [&](T expected) -> bool {
                                                                         return (conf.callbacks->*callback)(vaddr, value, expected);
                                                                     })
@@ -344,7 +344,7 @@ void AxxEmitX64::EmitExclusiveWriteMemory(AxxEmitContext& ctx, IR::Inst* inst) {
         code.movaps(xword[code.ABI_PARAM3], xmm1);
         code.CallLambda(
             [](AxxUserConfig& conf, Axx::VAddr vaddr, Vector& value) -> u32 {
-                return conf.global_monitor->DoExclusiveOperation<Vector>(conf.processor_id, vaddr,
+                return WriteExclusiveCallback<Vector>(conf, vaddr, value,
                                                                          [&](Vector expected) -> bool {
                                                                              return (conf.callbacks->*callback)(vaddr, value, expected);
                                                                          })

@@ -72,6 +72,29 @@ void EmitDetectMisalignedVAddr(BlockOfCode& code, EmitContext& ctx, size_t bitsi
 inline bool HasSystemTlb(const A32::UserConfig&) { return false; }
 inline bool HasSystemTlb(const A64::UserConfig& conf) { return conf.system && conf.system->tlb; }
 
+inline bool HasExclusiveCallbacks(const A32::UserConfig&) { return false; }
+inline bool HasExclusiveCallbacks(const A64::UserConfig& conf) { return conf.memory_exclusive != nullptr; }
+
+template<typename T, typename Config, typename Read>
+T ReadExclusiveCallback(Config& conf, u64 va, Read read) {
+    if constexpr (std::is_same_v<Config, A64::UserConfig>) {
+        if (conf.memory_exclusive) {
+            T value{};
+            conf.memory_exclusive->read(conf.callbacks, va, &value, sizeof(T));
+            return value;
+        }
+    }
+    return conf.global_monitor->template ReadAndMark<T>(conf.processor_id, va, read);
+}
+
+template<typename T, typename Config, typename Write>
+bool WriteExclusiveCallback(Config& conf, u64 va, const T& value, Write write) {
+    if constexpr (std::is_same_v<Config, A64::UserConfig>) {
+        if (conf.memory_exclusive) return conf.memory_exclusive->write(conf.callbacks, va, &value, sizeof(T));
+    }
+    return conf.global_monitor->template DoExclusiveOperation<T>(conf.processor_id, va, write);
+}
+
 // Shared by inline loads/stores and the instruction fetch probe. On hit the
 // returned expression addresses one validated RAM page; any split access misses.
 [[maybe_unused]] inline Xbyak::RegExp EmitSystemTlbProbe(
