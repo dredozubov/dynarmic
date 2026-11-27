@@ -8,6 +8,7 @@
 #include "./testenv.h"
 #include "dynarmic/frontend/A32/a32_location_descriptor.h"
 #include "dynarmic/interface/A32/a32.h"
+#include "dynarmic/interface/exclusive_monitor.h"
 
 using namespace Dynarmic;
 
@@ -16,6 +17,36 @@ static A32::UserConfig GetUserConfig(ArmTestEnv* testenv) {
     user_config.optimizations &= ~OptimizationFlag::FastDispatch;
     user_config.callbacks = testenv;
     return user_config;
+}
+
+TEST_CASE("A32 local exclusive reservation clears on CLREX", "[arm][A32][exclusive]") {
+    char backing[0x200]{};
+    A32FastmemTestEnv env(backing);
+    ExclusiveMonitor monitor{1};
+    A32::UserConfig config{};
+    config.callbacks = &env;
+    config.global_monitor = &monitor;
+    constexpr u32 address = 0x100;
+    env.write<u32>(0x00, 0xe1910f9f); // LDREX r0,[r1]
+    env.write<u32>(0x04, 0xe1812f93); // STREX r2,r3,[r1]
+    env.write<u32>(0x08, 0xe1914f9f); // LDREX r4,[r1]
+    env.write<u32>(0x0c, 0xf57ff01f); // CLREX
+    env.write<u32>(0x10, 0xe1815f96); // STREX r5,r6,[r1]
+    env.write<u32>(0x14, 0xeafffffe); // B .
+    env.write<u32>(address, 11);
+    A32::Jit jit(config);
+    jit.SetCpsr(0x1d0); // ARM user mode
+    jit.Regs()[1] = address;
+    jit.Regs()[2] = 99;
+    jit.Regs()[3] = 22;
+    jit.Regs()[6] = 33;
+    env.ticks_left = 6;
+    jit.Run();
+    REQUIRE(jit.Regs()[0] == 11);
+    REQUIRE(jit.Regs()[2] == 0);
+    REQUIRE(jit.Regs()[4] == 22);
+    REQUIRE(jit.Regs()[5] == 1);
+    REQUIRE(env.read<u32>(address) == 22);
 }
 
 TEST_CASE("arm: Opt Failure: Const folding in MostSignificantWord", "[arm][A32]") {

@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include "A64/testenv.h"
+#include "dynarmic/interface/exclusive_monitor.h"
 
 namespace {
 class SystemTestEnv : public A64TestEnv {
@@ -100,6 +101,55 @@ TEST_CASE("A64 EL1 synchronous vectors and banked stack pointers", "[a64][system
     REQUIRE(jit.GetPC() == vectors + 0x400);
     REQUIRE(env.sys.elr_el1 == 0x108);
     REQUIRE(env.sys.esr_el1 == 0x02000000);
+}
+
+TEST_CASE("A64 local exclusive reservations clear on CLREX and exception return", "[a64][system][exclusive]") {
+    using namespace Dynarmic;
+    alignas(16) char backing[0x2000]{};
+    A64FastmemTestEnv env(backing);
+    ExclusiveMonitor monitor{1};
+    A64::SystemRegisters sys{};
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.global_monitor = &monitor;
+    config.system = &sys;
+    config.check_halt_on_memory_access = true;
+    SECTION("Callback memory") {}
+    SECTION("Inline fastmem") {
+        config.fastmem_pointer = reinterpret_cast<uintptr_t>(backing);
+        config.fastmem_exclusive_access = true;
+    }
+    constexpr u64 address = 0x1000;
+    sys.vbar_el1 = 0x800;
+    env.write<u32>(0x00, 0xc85f7c20); // LDXR x0,[x1]
+    env.write<u32>(0x04, 0xc8027c23); // STXR w2,x3,[x1]
+    env.write<u32>(0x08, 0xc85f7c24); // LDXR x4,[x1]
+    env.write<u32>(0x0c, 0xd5033f5f); // CLREX
+    env.write<u32>(0x10, 0xc8057c26); // STXR w5,x6,[x1]
+    env.write<u32>(0x14, 0xc85f7c27); // LDXR x7,[x1]
+    env.write<u32>(0x18, 0xd4000841); // SVC #0x42
+    env.write<u32>(0x1c, 0xc8087c26); // STXR w8,x6,[x1]
+    env.write<u32>(0x20, 0xd4000aa2); // HVC #0x55
+    env.write<u32>(sys.vbar_el1 + 0x200, 0xd69f03e0); // ERET from EL1h
+    env.write<u64>(address, 11);
+
+    A64::Jit jit(config);
+    jit.SetRegister(1, address);
+    jit.SetRegister(2, 99);
+    jit.SetRegister(3, 22);
+    jit.SetRegister(6, 33);
+    env.ticks_left = 32;
+    REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+    REQUIRE(jit.GetPC() == 0x24);
+    REQUIRE(sys.esr_el1 == 0x56000042);
+    REQUIRE(sys.elr_el1 == 0x1c);
+    REQUIRE(jit.GetRegister(0) == 11);
+    REQUIRE(jit.GetRegister(2) == 0);
+    REQUIRE(jit.GetRegister(4) == 22);
+    CHECK(jit.GetRegister(5) == 1);
+    CHECK(jit.GetRegister(7) == 22);
+    CHECK(jit.GetRegister(8) == 1);
+    CHECK(env.read<u64>(address) == 22);
 }
 
 TEST_CASE("A64 kernel counter control and EL0 counter traps", "[a64][system]") {

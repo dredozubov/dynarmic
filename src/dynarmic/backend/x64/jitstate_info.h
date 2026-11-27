@@ -22,6 +22,7 @@ struct JitStateInfo {
             , offsetof_cpsr_nzcv(offsetof(JitStateType, cpsr_nzcv) - bias)
             , offsetof_fpsr_exc(offsetof(JitStateType, fpsr_exc) - bias)
             , offsetof_fpsr_qc(offsetof(JitStateType, fpsr_qc) - bias)
+            , offsetof_exclusive_state(offsetof(JitStateType, exclusive_state) - bias)
             , offsetof_halt_reason(offsetof(JitStateType, halt_reason) - bias) {}
 
     const size_t r15_bias;
@@ -34,6 +35,7 @@ struct JitStateInfo {
     const size_t offsetof_cpsr_nzcv;
     const size_t offsetof_fpsr_exc;
     const size_t offsetof_fpsr_qc;
+    const size_t offsetof_exclusive_state;
     const size_t offsetof_halt_reason;
 };
 
