@@ -17,6 +17,7 @@ enum class HaltReason : std::uint32_t {
     Hypercall = 0x00000010,
     LocalTLBI = 0x00000020,
     InnerShareableTLBI = 0x00000040,
+    InnerShareableIC = 0x00000080,
     UserDefined1 = 0x01000000,
     UserDefined2 = 0x02000000,
     UserDefined3 = 0x04000000,

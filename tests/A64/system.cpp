@@ -560,6 +560,39 @@ TEST_CASE("A64 TLBI reports local or inner-shareable scope before the next instr
     REQUIRE(env.sys.translation_generation == before);
 }
 
+TEST_CASE("A64 reports broadcast IC IALLUIS after local invalidation", "[a64][system][icache]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.hook_tlbi = true;
+    SECTION("TLBI reporting alone") {}
+    SECTION("also report broadcast IC") { config.hook_ic_ialluis = true; }
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    for (u32 op : {0xd508711fu, 0xd508751fu, 0xd50b7520u}) { // IALLUIS, IALLU, IVAU x0
+        const auto pc = env.code_mem.size() * 4;
+        env.code_mem.insert(env.code_mem.end(), {op, 0x91000442, 0xd4000022}); // ADD x2,x2,#1; HVC #1
+        jit.SetPstate(5);
+        jit.SetPC(pc);
+        jit.SetRegister(2, 0);
+        env.ticks_left = 10;
+        const auto hr = jit.Run();
+        CAPTURE(op, config.hook_ic_ialluis);
+        REQUIRE(Has(hr, HaltReason::CacheInvalidation));
+        REQUIRE_FALSE(Has(hr, HaltReason::LocalTLBI | HaltReason::InnerShareableTLBI));
+        REQUIRE(Has(hr, HaltReason::InnerShareableIC) == (op == 0xd508711f && config.hook_ic_ialluis));
+        REQUIRE(jit.GetPC() == pc + 4);
+        REQUIRE(jit.GetRegister(2) == 0);
+    }
+    jit.SetPstate(0);
+    jit.SetPC(0);
+    env.ticks_left = 1;
+    REQUIRE_FALSE(Has(jit.Step(), HaltReason::InnerShareableIC));
+    REQUIRE(env.sys.esr_el1 == 0x02000000);
+}
+
 TEST_CASE("A64 owner synchronously retires a peer's data and linked code translations", "[a64][system][tlbi]") {
     using namespace Dynarmic;
     TlbTestEnv env;

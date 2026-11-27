@@ -230,10 +230,13 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
             }
             return;
         }
-        if ((instruction & ~31u) == 0xd50b7520 || instruction == 0xd508751f || instruction == 0xd508711f) {
-            const bool by_va = (instruction & ~31u) == 0xd50b7520;
+        const bool by_va = (instruction & ~31u) == 0xd50b7520; // IC IVAU
+        const bool ialluis = instruction == 0xd508711f;
+        if (by_va || instruction == 0xd508751f || ialluis) {
             if (!privileged && !(by_va && (system->sctlr_el1 & (1u << 26)))) return undefined();
             InvalidateSystemCode();
+            if (ialluis && config.hook_ic_ialluis)
+                Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::InnerShareableIC));
             return;
         }
         return undefined();

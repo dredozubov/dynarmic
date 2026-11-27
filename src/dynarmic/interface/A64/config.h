@@ -439,6 +439,11 @@ struct UserConfig {
     /// AtomicMemOp, with operation 8 for SWP. Both return the old value.
     std::uint64_t (*memory_atomic_rmw)(UserCallbacks*, VAddr, std::uint64_t operand, std::uint64_t immediate) = nullptr;
     std::uint64_t (*memory_atomic_cas)(UserCallbacks*, VAddr, std::uint64_t expected, std::uint64_t desired, std::uint64_t log2_bytes) = nullptr;
+
+    /// On x64, IC IALLUIS completes local code invalidation and stops with
+    /// InnerShareableIC before the next instruction. The owner must retire
+    /// peers' instruction translations before resuming the issuer.
+    bool hook_ic_ialluis = false;
 };
 
 }  // namespace A64
