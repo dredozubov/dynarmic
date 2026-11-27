@@ -23,6 +23,14 @@ namespace A64 {
 
 using VAddr = std::uint64_t;
 
+/// Diagnostic classification of an accepted inner-shareable EL1 TLBI.
+/// UpperVa identifies the supported canonical 4 KiB geometry; it does not
+/// change the full invalidation performed by the decoder.
+enum class SystemTlbiClass {
+    VmAll, Asid, LowerVa, UpperVa, ReservedOperand, TtlHint,
+    UnsupportedRegime, UnsupportedGranule, UnsupportedWidth, NonCanonicalVa, Other
+};
+
 using Vector = std::array<std::uint64_t, 2>;
 static_assert(sizeof(Vector) == sizeof(std::uint64_t) * 2, "Vector must be 128 bits in size");
 
@@ -459,6 +467,10 @@ struct UserConfig {
     /// InnerShareableIC before the next instruction. The owner must retire
     /// peers' instruction translations before resuming the issuer.
     bool hook_ic_ialluis = false;
+
+    /// Optional observer of accepted x64 system-mode TLBI ...IS instructions.
+    /// Receives the instruction PC, original instruction and Rt value.
+    void (*observe_tlbi_is)(UserCallbacks*, VAddr, std::uint32_t, std::uint64_t, SystemTlbiClass) = nullptr;
 };
 
 }  // namespace A64

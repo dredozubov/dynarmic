@@ -18,6 +18,28 @@ constexpr u32 Encoding(u32 op0, u32 op1, u32 crn, u32 crm, u32 op2) {
     return op0 << 14 | op1 << 11 | crn << 7 | crm << 3 | op2;
 }
 
+A64::SystemTlbiClass ClassifyTlbiForTrace(u32 op2, u64 operand, bool lower_va,
+                                           const A64::SystemRegisters& sys, bool split_ttbr) {
+    using Kind = A64::SystemTlbiClass;
+    if (op2 == 0) return Kind::VmAll;
+    if (op2 == 2) return Kind::Asid;
+    if (lower_va) return Kind::LowerVa;
+    if ((op2 == 3 || op2 == 7) && (operand >> 48)) return Kind::ReservedOperand;
+    if ((operand >> 44) & 15) return Kind::TtlHint;
+    if (!split_ttbr || !(sys.sctlr_el1 & 1) || ((sys.tcr_el1 >> 59) & 1)) return Kind::UnsupportedRegime;
+
+    constexpr u64 page_mask = (u64{1} << 44) - 1; // VA[55:12] in the operand
+    const u64 page = operand & page_mask;
+    const bool upper = (page >> 43) != 0;
+    const unsigned tg = (sys.tcr_el1 >> (upper ? 30 : 14)) & 3;
+    if (tg != (upper ? 2u : 0u)) return Kind::UnsupportedGranule;
+    const unsigned size = (sys.tcr_el1 >> (upper ? 16 : 0)) & 63;
+    if (size < 16 || size > 48) return Kind::UnsupportedWidth;
+    const u64 offset = upper ? (~page & page_mask) : page;
+    if (offset >= (u64{1} << (64 - size - 12))) return Kind::NonCanonicalVa;
+    return upper ? Kind::UpperVa : Kind::Other;
+}
+
 constexpr u32 CounterReadEnableMask(u32 encoding) {
     switch (encoding) {
     case Encoding(3, 3, 14, 0, 0): return 3; // CNTFRQ_EL0: either count enabled
@@ -219,6 +241,10 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
                                   va_page < (u64{1} << (64 - t0sz - 12));
             system->tlbi_lower_va = lower_va;
             system->tlbi_va = lower_va ? va_page << 12 : 0;
+            if (crm == 3 && config.observe_tlbi_is) {
+                config.observe_tlbi_is(config.callbacks, instruction_pc, instruction, source,
+                                       ClassifyTlbiForTrace(op2, source, lower_va, *system, config.system_split_ttbr));
+            }
             ++system->translation_generation;
             const bool precise = lower_va && config.system_precise_lower_tlbi &&
                                  !system->lower_fetch_may_span_pages;

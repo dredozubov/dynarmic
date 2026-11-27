@@ -606,6 +606,75 @@ TEST_CASE("A64 TLBI reports local or inner-shareable scope before the next instr
     REQUIRE(env.sys.translation_generation == before);
 }
 
+TEST_CASE("A64 observes original inner-shareable TLBI operands without changing their scope", "[a64][system][tlbi]") {
+    using namespace Dynarmic;
+    using Kind = A64::SystemTlbiClass;
+    struct Env : SystemTestEnv {
+        unsigned count = 0;
+        u64 pc = 0, operand = 0;
+        u32 instruction = 0;
+        Kind kind = Kind::Other;
+    } env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.system_split_ttbr = true;
+    config.check_halt_on_memory_access = true;
+    config.hook_tlbi = true;
+    config.observe_tlbi_is = [](A64::UserCallbacks* cb, u64 pc, u32 word, u64 operand, Kind kind) {
+        auto& e = *static_cast<Env*>(cb);
+        ++e.count;
+        e.pc = pc;
+        e.instruction = word;
+        e.operand = operand;
+        e.kind = kind;
+    };
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    jit.SetPstate(5);
+    constexpr u64 tcr = (u64{2} << 30) | (u64{25} << 16) | 16;
+    constexpr u64 upper = 0x42ULL << 48 | 0x0fff'ffff'f123ULL;
+    constexpr u32 vale = 0xd50883a4; // VALE1IS x4
+    struct Event { u32 word; u64 operand, tcr, sctlr; Kind kind; };
+    for (const Event& event : {
+             Event{0xd508831f, 0, tcr, 1, Kind::VmAll},
+             Event{0xd5088344, u64{42} << 48, tcr, 1, Kind::Asid},
+             Event{vale, u64{42} << 48 | 0x1234, tcr, 1, Kind::LowerVa},
+             Event{vale, upper, tcr, 1, Kind::UpperVa},
+             Event{0xd50883e4, upper, tcr, 1, Kind::ReservedOperand}, // VAALE1IS x4
+             Event{vale, upper | (u64{1} << 44), tcr, 1, Kind::TtlHint},
+             Event{vale, upper, tcr, 0, Kind::UnsupportedRegime},
+             Event{vale, upper, tcr & ~(u64{3} << 30), 1, Kind::UnsupportedGranule},
+             Event{vale, upper, tcr | (u64{63} << 16), 1, Kind::UnsupportedWidth},
+             Event{vale, upper ^ (u64{1} << 42), tcr, 1, Kind::NonCanonicalVa}}) {
+        const auto pc = env.code_mem.size() * 4;
+        env.code_mem.push_back(event.word);
+        jit.SetPC(pc);
+        jit.SetRegister(4, event.operand);
+        env.sys.tcr_el1 = event.tcr;
+        env.sys.sctlr_el1 = event.sctlr;
+        env.ticks_left = 10;
+        const auto count = env.count;
+        REQUIRE(Has(jit.Run(), HaltReason::InnerShareableTLBI));
+        REQUIRE(env.count == count + 1);
+        REQUIRE(env.pc == pc);
+        REQUIRE(env.instruction == event.word);
+        REQUIRE(env.operand == event.operand);
+        REQUIRE(env.kind == event.kind);
+        REQUIRE(env.sys.tlbi_lower_va == (event.kind == Kind::LowerVa));
+    }
+    const auto count = env.count;
+    env.code_mem.push_back(0xd50887a4); // local VALE1 x4
+    jit.SetPC((env.code_mem.size() - 1) * 4);
+    env.ticks_left = 10;
+    REQUIRE(Has(jit.Run(), HaltReason::LocalTLBI));
+    jit.SetPC(0);
+    jit.SetPstate(0); // TLBI at EL0 traps before publication.
+    env.ticks_left = 1;
+    jit.Step();
+    REQUIRE(env.count == count);
+}
+
 TEST_CASE("A64 reports broadcast IC IALLUIS after local invalidation", "[a64][system][icache]") {
     using namespace Dynarmic;
     SystemTestEnv env;
