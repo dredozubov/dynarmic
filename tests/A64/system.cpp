@@ -566,6 +566,7 @@ TEST_CASE("A64 reports broadcast IC IALLUIS after local invalidation", "[a64][sy
     A64::UserConfig config{};
     config.callbacks = &env;
     config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
     config.hook_tlbi = true;
     SECTION("TLBI reporting alone") {}
     SECTION("also report broadcast IC") { config.hook_ic_ialluis = true; }
