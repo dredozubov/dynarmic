@@ -411,6 +411,12 @@ struct UserConfig {
     /// MemoryAbort with check_halt_on_memory_access enabled. If omitted, CASP
     /// without fastmem is passed to InterpreterFallback.
     void (*memory_compare_exchange_128)(UserCallbacks*, VAddr, Vector& expected, const Vector& desired) = nullptr;
+
+    /// With system_split_ttbr, retain lower code across a temporary TTBR0
+    /// switch if its EL never uses the other root. The embedder must report
+    /// changes to inactive mappings or instructions via TLBI, IC or host
+    /// invalidation before execution resumes under the same TTBR0 and ASID.
+    bool system_track_lower_ttbr0 = false;
 };
 
 }  // namespace A64

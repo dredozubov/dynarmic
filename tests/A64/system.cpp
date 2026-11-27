@@ -623,7 +623,10 @@ TEST_CASE("A64 TTBR0 remap repatches a warmed branch from retained upper code", 
     env.instructions[upper] = 0x14000c00; // B 0x1000, across the address wrap.
     env.instructions[lower] = 0x14000400; // B 0x2000.
     env.instructions[upper + 0x100] = 0xd5182007; // MSR TTBR0_EL1,x7.
-    A64::Jit jit(env.config());
+    auto config = env.config();
+    SECTION("eager lower flush") {}
+    SECTION("per-EL tracking includes the linked EL1 destination") { config.system_track_lower_ttbr0 = true; }
+    A64::Jit jit(config);
     env.cpu = &jit;
     jit.SetPstate(5);
     env.run(upper);
@@ -700,6 +703,90 @@ TEST_CASE("A64 lower VA TLBI invalidates both ELs and preserves unrelated upper 
     REQUIRE(env.sys.elr_el1 == env.target);
     REQUIRE(env.sys.esr_el1 == 0x8200000f);
     REQUIRE(jit.GetRegister(1) == 0xcafe);
+}
+
+TEST_CASE("A64 EL0 lower code survives a temporary EL1 TTBR0 but honors ASID and TLBI", "[a64][system]") {
+    using namespace Dynarmic;
+    constexpr u64 first = (u64{1} << 48) | 0x4000;
+    constexpr u64 second = (u64{2} << 48) | 0x4000; // only the ASID changes
+    constexpr u64 spare = 0x8000;                    // EL1's temporary invalid_ttep
+    constexpr u64 switch_root = FetchContextEnv::vectors + 0x1000;
+    constexpr u64 tlbi = switch_root + 4;
+    constexpr u64 user_branch = 0x6000;
+    constexpr u64 user_svc = user_branch + 4;
+    struct RootEnv : FetchContextEnv {
+        u32 instruction = 0xd2800021; // MOV x1,#1
+        std::optional<u32> MemoryReadCode(u64 pc) override {
+            if (pc != target) return FetchContextEnv::MemoryReadCode(pc);
+            ++fetches[pc];
+            if (sys.ttbr0_el1 == spare) return std::nullopt;
+            return instruction;
+        }
+    } env;
+    auto config = env.config();
+    config.system_track_lower_ttbr0 = true;
+    A64::SystemTlb soft_tlb;
+    env.sys.tlb = &soft_tlb;
+    env.instructions[switch_root] = 0xd5182007; // MSR TTBR0_EL1,x7
+    env.instructions[tlbi] = 0xd50883a7;        // TLBI VALE1IS,x7
+    env.instructions[user_branch] = 0xd61f0180; // BR x12
+    env.instructions[user_svc] = 0xd4001001;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    jit.SetRegister(12, env.target);
+    const auto set_root = [&](u64 root) {
+        jit.SetRegister(7, root);
+        env.step(switch_root);
+        REQUIRE(env.sys.ttbr0_el1 == root);
+        REQUIRE(soft_tlb.generation == env.sys.translation_generation);
+    };
+    const auto user_run = [&](unsigned expected) {
+        env.sys.spsr_el1 = 0;
+        env.sys.elr_el1 = user_branch;
+        env.step(env.vectors + 0x400); // ERET
+        jit.SetRegister(1, 0);
+        env.run(user_branch);          // indirect dispatch into warmed lower code
+        REQUIRE(jit.GetRegister(1) == expected);
+        env.step(user_svc);            // SVC into EL1
+        REQUIRE((jit.GetPstate() & 15) == 5);
+    };
+
+    jit.SetPstate(5);
+    set_root(first);
+    user_run(1);
+    const auto hot_fetches = env.fetches.at(env.target);
+    set_root(spare);
+    set_root(first);
+    user_run(1);
+    REQUIRE(env.fetches.at(env.target) == hot_fetches);
+
+    SECTION("EL0 entering an unmapped temporary root takes a fetch fault") {
+        set_root(spare);
+        env.mapped = false;
+        env.sys.elr_el1 = env.target;
+        env.sys.spsr_el1 = 0;
+        env.step(env.vectors + 0x400);
+        env.run(env.target);
+        REQUIRE(env.execute_faults == 1);
+        REQUIRE(env.sys.elr_el1 == env.target);
+        REQUIRE(env.sys.esr_el1 == 0x82000007);
+        return;
+    }
+    SECTION("ASID switch and explicit invalidation of the inactive mapping") {}
+
+    env.instruction = 0xd2800041; // MOV x1,#2: the second ASID has different code
+    set_root(second);
+    user_run(2);
+    const auto second_fetches = env.fetches.at(env.target);
+    REQUIRE(second_fetches > hot_fetches);
+
+    set_root(spare);
+    env.instruction = 0xd2800061; // the inactive address space's mapping changes
+    jit.SetRegister(7, (second & (u64{0xffff} << 48)) | (env.target >> 12));
+    env.step(tlbi);
+    set_root(second);
+    user_run(3);
+    REQUIRE(env.fetches.at(env.target) > second_fetches);
 }
 
 TEST_CASE("A64 demand-resolved instruction page retries without replaying a block prefix", "[a64][system]") {

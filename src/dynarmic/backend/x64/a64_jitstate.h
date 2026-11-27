@@ -44,6 +44,7 @@ struct A64JitState {
     void TakeSynchronousException(u64 return_pc, u32 syndrome);
     void SystemInstruction(u64 instruction_pc, u32 instruction, const A64::UserConfig& config);
     void InvalidateSystemCode(bool lower_ttbr_only = false);
+    void SelectSystemTranslationContext();
     void SystemFetchFault(u64 fault_pc, const A64::UserConfig& config);
 
     alignas(16) std::array<u64, 64> vec{};  // Extension registers.
@@ -114,6 +115,7 @@ struct A64JitState {
     enum class CodeFlush { None, Lower, All };
     CodeFlush system_flush_pending = CodeFlush::None;
     std::optional<u64> fetch_fault_pc;
+    std::array<std::optional<u64>, 2> lower_code_ttbr0{};
 };
 
 #ifdef _MSC_VER

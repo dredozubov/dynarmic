@@ -87,6 +87,17 @@ void A64JitState::SystemFetchFault(u64 fault_pc, const A64::UserConfig& config) 
     }
 }
 
+void A64JitState::SelectSystemTranslationContext() {
+    // Before this EL can dispatch through a linked block, the RSB or the fast
+    // dispatch table, unlink lower code compiled under a different root/ASID.
+    const auto& root = lower_code_ttbr0[(pstate_control >> 2) & 1];
+    if (root && *root != system->ttbr0_el1) {
+        InvalidateSystemCode(true);
+    } else if (system->tlb) {
+        system->tlb->Select(system->translation_generation, pstate_control);
+    }
+}
+
 void A64JitState::SetPstate(u32 value) {
     cpsr_nzcv = NZCV::ToX64(value);
     if (!system) return;
@@ -104,7 +115,7 @@ void A64JitState::SetPstate(u32 value) {
         }
     }
     pstate_control = value & (daif | pan | il | 0xf);
-    if (system->tlb) system->tlb->Select(system->translation_generation, pstate_control);
+    SelectSystemTranslationContext();
 }
 
 void A64JitState::TakeSynchronousException(u64 return_pc, u32 syndrome) {
@@ -344,7 +355,12 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
             if (result != *slot && !pauth_only && (slot == &system->sctlr_el1 || slot == &system->tcr_el1 ||
                 slot == &system->ttbr0_el1 || slot == &system->ttbr1_el1 || slot == &system->mair_el1)) {
                 ++system->translation_generation;
-                InvalidateSystemCode(config.system_split_ttbr && slot == &system->ttbr0_el1);
+                const bool lower = config.system_split_ttbr && slot == &system->ttbr0_el1;
+                if (lower && config.system_track_lower_ttbr0) {
+                    SelectSystemTranslationContext();
+                } else {
+                    InvalidateSystemCode(lower);
+                }
             }
         }
     }

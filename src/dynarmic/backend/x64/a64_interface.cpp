@@ -670,6 +670,13 @@ private:
                 lock.unlock();
             }
 
+            // System translation ends at a 4 KiB boundary. Track each lower
+            // block, including single-step, pretranslated and faulting blocks.
+            if (conf.system && conf.system_split_ttbr && conf.system_track_lower_ttbr0 &&
+                !(current_location.Value() & (u64{1} << 55))) {
+                auto& root = jit_state.lower_code_ttbr0[(current_location.Value() & A64::LocationDescriptor::el1_mask) != 0];
+                if (!root) root = jit_state.system->ttbr0_el1;
+            }
             timespec t0;
             clock_gettime(CLOCK_MONOTONIC, &t0);
 
@@ -785,6 +792,8 @@ private:
                 // Stored PCs are sign-extended from 56 bits.
                 invalid_cache_ranges.add(Range::closed(0, (u64{1} << 55) - 1));
             }
+            if (invalidate_entire_cache || jit_state.system_flush_pending == Flush::Lower)
+                jit_state.lower_code_ttbr0 = {};
             jit_state.system_flush_pending = Flush::None;
             if (jit_state.fetch_fault_pc) {
                 invalid_cache_ranges.add(Range::closed(*jit_state.fetch_fault_pc, *jit_state.fetch_fault_pc));
