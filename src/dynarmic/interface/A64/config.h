@@ -186,6 +186,13 @@ struct SystemRegisters {
     /// Valid at a TLBI halt. The VA operand selects TTBR0 under the
     /// issuer's current system_split_ttbr regime. ASID-only TLBI has no VA.
     bool tlbi_lower_va = false;
+    /// Canonical 4 KiB page VA when tlbi_lower_va is true.
+    std::uint64_t tlbi_va = 0;
+    /// With system_precise_lower_tlbi, the embedder sets this on any lower
+    /// instruction fetch from a block, contiguous, faulting or unknown mapping,
+    /// before caching a pointer or translating code. Sticky across EL/ASID
+    /// switches and page invalidations. Only the owning Jit may clear it.
+    bool lower_fetch_may_span_pages = false;
 };
 
 struct UserConfig {
@@ -420,6 +427,11 @@ struct UserConfig {
     /// changes to inactive mappings or instructions via TLBI, IC or host
     /// invalidation before execution resumes under the same TTBR0 and ASID.
     bool system_track_lower_ttbr0 = false;
+
+    /// With system_split_ttbr, every lower fetch in this private x64 system
+    /// Jit is covered by lower_fetch_may_span_pages, including fetch TLB hits
+    /// via their original fills. Otherwise a VA TLBI must retire all lower code.
+    bool system_precise_lower_tlbi = false;
 
     /// On x64 in system mode, report a completed TLBI with LocalTLBI or
     /// InnerShareableTLBI in addition to CacheInvalidation. The PC points to

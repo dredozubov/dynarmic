@@ -312,7 +312,7 @@ public:
         const HaltReason hr = block_of_code.RunCode(&jit_state, current_code_ptr);
 
         if (!nested) {
-            PerformRequestedCacheInvalidation(hr);
+            PerformRequestedCacheInvalidation(hr, true);
         } else if (Has(hr, HaltReason::CacheInvalidation)) {
             Atomic::Or(&jit_state.halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
         }
@@ -334,23 +334,31 @@ public:
 
         const HaltReason hr = block_of_code.StepCode(&jit_state, GetCurrentSingleStep());
 
-        PerformRequestedCacheInvalidation(hr);
+        PerformRequestedCacheInvalidation(hr, true);
 
         return DeliverAbort(hr);
     }
 
-    bool InvalidateSystemTranslations(bool lower_va = false) {
+    bool InvalidateSystemTranslations(bool lower_va = false, std::optional<u64> page = {}) {
         ASSERT(jit_state.system && !is_executing);
         auto& sys = *jit_state.system;
         ++sys.translation_generation;
-        // The operand is not retained across a coalesced broadcast. A 48-bit
-        // TTBR0 window covers every VA the 4 KiB issuer could have proven.
-        // Otherwise the receiving vCPU has to take the ordinary full flush.
-        const bool retain_upper = lower_va && conf.system_split_ttbr && (sys.sctlr_el1 & 1) &&
-                                  (sys.tcr_el1 & ((u64{3} << 14) | 63)) == 16;
-        jit_state.InvalidateSystemCode(retain_upper);
-        const bool flushed_all = PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
-        return retain_upper && !flushed_all;
+        // Without an operand the receiver needs a 48-bit TTBR0 window to
+        // cover all possible issuers. A single page can be checked directly.
+        const unsigned t0sz = sys.tcr_el1 & 63;
+        const bool fits = t0sz >= 16 && t0sz <= 48 &&
+                          (page ? (*page & 4095) == 0 && *page < (u64{1} << (64 - t0sz)) : t0sz == 16);
+        const bool retain_upper = lower_va && fits && conf.system_split_ttbr &&
+                                  (sys.sctlr_el1 & 1) && ((sys.tcr_el1 >> 14) & 3) == 0;
+        const bool precise = retain_upper && conf.system_precise_lower_tlbi && !sys.lower_fetch_may_span_pages;
+        jit_state.InvalidateSystemCode(retain_upper, precise ? page : std::nullopt);
+        using Flush = A64JitState::CodeFlush;
+        const auto retired = PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
+        // This owner's generation advanced above and no fetch could intervene
+        // between that change and synchronous code retirement.
+        if (conf.system_precise_lower_tlbi && (retired == Flush::Lower || retired == Flush::All))
+            sys.lower_fetch_may_span_pages = false;
+        return page ? retired == Flush::Page : retired == Flush::Lower;
     }
 
     void ClearCache() {
@@ -793,29 +801,36 @@ private:
         }
     }
 
-    // Return whether a full invalidation dominated any requested ranges.
-    bool PerformRequestedCacheInvalidation(HaltReason hr) {
+    A64JitState::CodeFlush PerformRequestedCacheInvalidation(HaltReason hr, bool returned_from_guest = false) {
+        using Flush = A64JitState::CodeFlush;
         if (Has(hr, HaltReason::CacheInvalidation)) {
             std::unique_lock lock{invalidation_mutex};
 
             ClearHalt(HaltReason::CacheInvalidation);
 
-            using Flush = A64JitState::CodeFlush;
             using Range = boost::icl::discrete_interval<u64>;
             if (jit_state.system_flush_pending == Flush::All) invalidate_entire_cache = true;
+            if (jit_state.system_flush_pending == Flush::Page) {
+                const u64 page = jit_state.system_flush_page;
+                invalid_cache_ranges.add(Range::closed(page, page + 4095));
+            }
             if (jit_state.system_flush_pending == Flush::Lower) {
                 // Stored PCs are sign-extended from 56 bits.
                 invalid_cache_ranges.add(Range::closed(0, (u64{1} << 55) - 1));
             }
-            if (invalidate_entire_cache || jit_state.system_flush_pending == Flush::Lower)
+            const auto retired = invalidate_entire_cache ? Flush::All : jit_state.system_flush_pending;
+            const bool broad = retired == Flush::Lower || retired == Flush::All;
+            if (broad)
                 jit_state.lower_code_ttbr0 = {};
+            const bool reset_fetch = returned_from_guest && broad && jit_state.tlbi_retires_lower_fetch;
+            jit_state.tlbi_retires_lower_fetch = false;
             jit_state.system_flush_pending = Flush::None;
             if (jit_state.fetch_fault_pc) {
                 invalid_cache_ranges.add(Range::closed(*jit_state.fetch_fault_pc, *jit_state.fetch_fault_pc));
                 jit_state.fetch_fault_pc.reset();
             }
             if (!invalidate_entire_cache && invalid_cache_ranges.empty()) {
-                return false;
+                return Flush::None;
             }
 
             jit_state.ResetRSB();
@@ -826,11 +841,19 @@ private:
                 emitter.InvalidateCacheRanges(invalid_cache_ranges);
             }
             invalid_cache_ranges.clear();
-            const bool flushed_all = invalidate_entire_cache;
             invalidate_entire_cache = false;
-            return flushed_all;
+            if (reset_fetch) {
+                // Expire any fetch fills since the guest issued the TLBI.
+                // Cache pressure can purge code with newly translated IR
+                // still awaiting emission; never clear provenance there.
+                auto& sys = *jit_state.system;
+                ++sys.translation_generation;
+                if (sys.tlb) sys.tlb->Select(sys.translation_generation, jit_state.pstate_control);
+                sys.lower_fetch_may_span_pages = false;
+            }
+            return retired;
         }
-        return false;
+        return Flush::None;
     }
 
     bool is_executing = false;
@@ -1033,6 +1056,10 @@ void Jit::InvalidateSystemTranslations() {
 
 bool Jit::InvalidateSystemTranslationsForLowerVA() {
     return impl->InvalidateSystemTranslations(true);
+}
+
+bool Jit::InvalidateSystemTranslationsForLowerPage(u64 va) {
+    return impl->InvalidateSystemTranslations(true, va);
 }
 
 void Jit::InvalidateCacheRange(u64 start_address, size_t length) {

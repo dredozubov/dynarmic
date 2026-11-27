@@ -971,6 +971,100 @@ TEST_CASE("A64 lower VA TLBI invalidates both ELs and preserves unrelated upper 
     REQUIRE(jit.GetRegister(1) == 0xcafe);
 }
 
+TEST_CASE("A64 lower page TLBI preserves sibling code only with proven fetch granularity", "[a64][system][tlbi]") {
+    using namespace Dynarmic;
+    constexpr u64 target = 0x4ffc; // Last instruction on one page.
+    constexpr u64 sibling = 0x5000;
+    constexpr u64 branch = 0x8000;
+    constexpr u64 maintenance = FetchContextEnv::vectors + 0x1000;
+    struct PageEnv final : FetchContextEnv {
+        bool coarse = false;
+        std::optional<u32> MemoryReadCode(u64 pc) override {
+            if (coarse && pc == sibling) sys.lower_fetch_may_span_pages = true;
+            return FetchContextEnv::MemoryReadCode(pc);
+        }
+    } env;
+    auto config = env.config();
+    config.system_precise_lower_tlbi = true;
+    config.system_track_lower_ttbr0 = true;
+    A64::SystemTlb tlb;
+    env.sys.tlb = &tlb;
+    bool peer = false, precise = true, pending_full = false, pending_range = false, switch_asid = false;
+    u64 remote_page = target & ~u64{4095};
+    u64 entry = branch;
+    u32 insn = 0xd50883a7; // TLBI VALE1IS,x7
+    SECTION("local last-level VA") {}
+    SECTION("local non-shareable VA") { insn = 0xd5088727; }
+    SECTION("peer") { peer = true; }
+    SECTION("peer with a narrower TTBR0 window covering the operand") { peer = true; env.sys.tcr_el1 += 1; }
+    SECTION("tagged instruction alias") {
+        env.sys.tcr_el1 |= u64{1} << 37; // TBI0, TBID0 clear.
+        entry = target | 0xab00'0000'0000'0000;
+    }
+    SECTION("coarse old mapping replaced with a plain page") { env.coarse = true; precise = false; }
+    SECTION("peer with an old contiguous or coarse fetch") { env.coarse = true; precise = false; peer = true; }
+    SECTION("callback without provenance contract") { config.system_precise_lower_tlbi = false; precise = false; }
+    SECTION("pending full clear on peer dominates precise request") { pending_full = peer = true; precise = false; }
+    SECTION("pending independent range on peer") { pending_range = peer = true; }
+    SECTION("partial invalidation preserves the retained EL0 root and ASID") { switch_asid = true; }
+    SECTION("noncanonical peer operand") { remote_page |= u64{1} << 52; peer = true; precise = false; }
+    SECTION("unaligned peer operand") { remote_page++; peer = true; precise = false; }
+
+    env.instructions[branch] = 0x17fff3ff;      // B 0x4ffc
+    env.instructions[target] = 0xd2800021;      // MOV x1,#1, then fall through the page boundary.
+    env.instructions[sibling] = 0xd2800042;     // MOV x2,#2
+    env.instructions[maintenance] = insn;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    for (auto ps : {0u, 5u}) {
+        jit.SetPstate(ps);
+        env.run(entry);
+        REQUIRE(jit.GetRegister(1) == 1);
+        REQUIRE(jit.GetRegister(2) == 2);
+    }
+    const auto hot = env.fetches.at(sibling);
+    // The new descriptors are ordinary pages even if an old fetch was coarse.
+    env.coarse = false;
+    env.instructions[target] = 0xd2800061; // MOV x1,#3
+    if (!precise || pending_range) env.instructions[sibling] = 0xd2800082; // MOV x2,#4
+    const auto gen = env.sys.translation_generation;
+    if (peer) {
+        if (pending_full) jit.ClearCache();
+        if (pending_range) jit.InvalidateCacheRange(sibling, 4);
+        REQUIRE(jit.InvalidateSystemTranslationsForLowerPage(remote_page) == precise);
+    } else {
+        jit.SetRegister(7, (u64{0x1234} << 48) | (target >> 12));
+        env.step(maintenance);
+        REQUIRE(env.sys.tlbi_lower_va);
+        REQUIRE(env.sys.tlbi_va == (target & ~u64{4095}));
+    }
+    REQUIRE(env.sys.translation_generation > gen);
+    REQUIRE(tlb.generation == env.sys.translation_generation);
+    REQUIRE_FALSE(env.sys.lower_fetch_may_span_pages);
+    if (switch_asid) {
+        // Enter a different ASID before re-fetching any lower block. The
+        // surviving EL0 sibling still belongs to the first TTBR0.
+        env.instructions[sibling] = 0xd2800082;
+        env.instructions[maintenance + 4] = 0xd5182007; // MSR TTBR0_EL1,x7
+        jit.SetRegister(7, u64{1} << 48);
+        env.step(maintenance + 4);
+        jit.SetPstate(0);
+        env.run(sibling);
+        REQUIRE(jit.GetRegister(2) == 4);
+        REQUIRE(env.fetches.at(sibling) > hot);
+        return;
+    }
+    for (auto ps : {0u, 5u}) {
+        jit.SetPstate(ps);
+        jit.SetRegister(1, 0);
+        jit.SetRegister(2, 0);
+        env.run(entry);
+        REQUIRE(jit.GetRegister(1) == 3);
+        REQUIRE(jit.GetRegister(2) == (precise && !pending_range ? 2 : 4));
+    }
+    REQUIRE((env.fetches.at(sibling) == hot) == (precise && !pending_range));
+}
+
 TEST_CASE("A64 EL0 lower code survives a temporary EL1 TTBR0 but honors ASID and TLBI", "[a64][system]") {
     using namespace Dynarmic;
     constexpr u64 first = (u64{1} << 48) | 0x4000;

@@ -43,7 +43,7 @@ struct A64JitState {
     void SetPstate(u32 value);
     void TakeSynchronousException(u64 return_pc, u32 syndrome);
     void SystemInstruction(u64 instruction_pc, u32 instruction, const A64::UserConfig& config);
-    void InvalidateSystemCode(bool lower_ttbr_only = false);
+    void InvalidateSystemCode(bool lower_ttbr_only = false, std::optional<u64> page = {});
     void SelectSystemTranslationContext();
     void SystemFetchFault(u64 fault_pc, const A64::UserConfig& config);
 
@@ -112,8 +112,10 @@ struct A64JitState {
     A64::PAuthState* pauth = nullptr;
     A64::SystemRegisters* system = nullptr;
     u32 pstate_control = 0;
-    enum class CodeFlush { None, Lower, All };
+    enum class CodeFlush { None, Page, Lower, All };
     CodeFlush system_flush_pending = CodeFlush::None;
+    u64 system_flush_page = 0;
+    bool tlbi_retires_lower_fetch = false;
     std::optional<u64> fetch_fault_pc;
     std::array<std::optional<u64>, 2> lower_code_ttbr0{};
 };

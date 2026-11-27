@@ -126,6 +126,11 @@ public:
     /// Returns true if the receiver selected lower-only code invalidation.
     bool InvalidateSystemTranslationsForLowerVA();
 
+    /// Retire an issuer's canonical lower VA page on this private x64 owner.
+    /// Returns true for a page invalidation. Incompatible geometry, unknown
+    /// fetch provenance or a stronger pending flush take the broader path.
+    bool InvalidateSystemTranslationsForLowerPage(std::uint64_t va);
+
     /**
      * Invalidate the code cache at a range of addresses.
      * @param start_address The starting address of the range to invalidate.

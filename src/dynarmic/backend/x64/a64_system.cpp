@@ -67,11 +67,19 @@ u64* StoredRegister(A64::SystemRegisters& sys, u32 encoding) {
 }
 } // namespace
 
-void A64JitState::InvalidateSystemCode(bool lower_ttbr_only) {
+void A64JitState::InvalidateSystemCode(bool lower_ttbr_only, std::optional<u64> page) {
     // VA-keyed blocks may only be reclaimed after leaving generated code.
     if (system->tlb) system->tlb->Select(system->translation_generation, pstate_control);
-    if (system_flush_pending != CodeFlush::All)
-        system_flush_pending = lower_ttbr_only ? CodeFlush::Lower : CodeFlush::All;
+    if (!lower_ttbr_only) {
+        system_flush_pending = CodeFlush::All;
+    } else if (system_flush_pending != CodeFlush::All && system_flush_pending != CodeFlush::Lower) {
+        if (page && (system_flush_pending != CodeFlush::Page || system_flush_page == *page)) {
+            system_flush_pending = CodeFlush::Page;
+            system_flush_page = *page;
+        } else {
+            system_flush_pending = CodeFlush::Lower;
+        }
+    }
     Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
 }
 
@@ -200,7 +208,7 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
             if (!privileged || (crm != 3 && crm != 7) || op2 == 4 || op2 == 6 ||
                 (op2 == 0 && rt != 31)) return undefined();
             // VA and last-level variants select a VA in one or all ASIDs.
-            // Drop all lower code, including global mappings and old blocks.
+            // Invalidate across ASIDs, including global mappings.
             // ASIDE1 has no VA; entries for its ASID may be in either half.
             const unsigned t0sz = system->tcr_el1 & 63;
             const u64 va_page = source & ((u64{1} << 44) - 1);
@@ -210,8 +218,13 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
                                   ((source >> 44) & 15) == 0 && t0sz >= 16 && t0sz <= 48 &&
                                   va_page < (u64{1} << (64 - t0sz - 12));
             system->tlbi_lower_va = lower_va;
+            system->tlbi_va = lower_va ? va_page << 12 : 0;
             ++system->translation_generation;
-            InvalidateSystemCode(lower_va);
+            const bool precise = lower_va && config.system_precise_lower_tlbi &&
+                                 !system->lower_fetch_may_span_pages;
+            InvalidateSystemCode(lower_va, precise ? std::optional{system->tlbi_va} : std::nullopt);
+            if (config.system_precise_lower_tlbi && system->lower_fetch_may_span_pages)
+                tlbi_retires_lower_fetch = true;
             if (config.hook_tlbi) {
                 const auto scope = crm == 3 ? HaltReason::InnerShareableTLBI : HaltReason::LocalTLBI;
                 Atomic::Or(&halt_reason, static_cast<u32>(scope));
