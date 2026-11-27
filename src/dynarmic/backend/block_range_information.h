@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <limits>
 #include <vector>
 
 #include <boost/icl/interval_set.hpp>
@@ -32,6 +33,10 @@ public:
 private:
     static constexpr ProgramCounterType kPageShift = 12;
     static constexpr ProgramCounterType PageOf(ProgramCounterType addr) { return addr >> kPageShift; }
+
+    // Lower bound on indexed pages. A narrow erase may leave the bound below
+    // the first live page. The next wide scan tightens it as it visits survivors.
+    ProgramCounterType lowest_page = std::numeric_limits<ProgramCounterType>::max();
 
     // page index -> blocks that touch that page. x86Sim: a plain vector (8 B per block-page) instead of a robin_set
     // per page plus a block -> pages map (~150 MB for SpringBoard's 1M blocks). Invalidating a page drops its whole

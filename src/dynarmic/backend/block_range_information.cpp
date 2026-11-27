@@ -5,6 +5,7 @@
 
 #include "dynarmic/backend/block_range_information.h"
 
+#include <algorithm>
 #include <boost/icl/interval_set.hpp>
 #include <mcl/stdint.hpp>
 #include <tsl/robin_set.h>
@@ -20,6 +21,7 @@ void BlockRangeInformation<ProgramCounterType>::AddRange(boost::icl::discrete_in
     }
     const ProgramCounterType page_lo = PageOf(first);
     const ProgramCounterType page_hi = PageOf(last);
+    lowest_page = std::min(lowest_page, page_lo);
     for (ProgramCounterType page = page_lo;; ++page) {
         auto& v = page_blocks[page];
         if (v.empty() || v.back() != location.Value()) {
@@ -34,6 +36,7 @@ void BlockRangeInformation<ProgramCounterType>::AddRange(boost::icl::discrete_in
 template<typename ProgramCounterType>
 void BlockRangeInformation<ProgramCounterType>::ClearCache() {
     page_blocks.clear();
+    lowest_page = std::numeric_limits<ProgramCounterType>::max();
 }
 
 template<typename ProgramCounterType>
@@ -52,7 +55,13 @@ tsl::robin_set<IR::LocationDescriptor> BlockRangeInformation<ProgramCounterType>
         cover += static_cast<std::uint64_t>(PageOf(last) - PageOf(first) + 1);
     }
     constexpr std::uint64_t kMaxPageWalk = 4096;  // 16 MB of 4K pages
+    auto next_lowest = lowest_page;
     if (cover > kMaxPageWalk) {
+        // Repeated TTBR0 shootdowns often find only kernel code in this JIT.
+        if (PageOf(boost::icl::last(*ranges.rbegin())) < lowest_page) {
+            return erase_locations;
+        }
+        next_lowest = std::numeric_limits<ProgramCounterType>::max();
         for (auto it = page_blocks.begin(); it != page_blocks.end(); ++it) {
             const ProgramCounterType page = it->first;
             const ProgramCounterType lo = page << kPageShift;
@@ -61,6 +70,8 @@ tsl::robin_set<IR::LocationDescriptor> BlockRangeInformation<ProgramCounterType>
             const auto page_iv = boost::icl::discrete_interval<ProgramCounterType>::closed(lo, hi);
             if (boost::icl::intersects(ranges, page_iv)) {
                 erase_pages.push_back(page);
+            } else {
+                next_lowest = std::min(next_lowest, page);
             }
         }
     } else {
@@ -92,6 +103,7 @@ tsl::robin_set<IR::LocationDescriptor> BlockRangeInformation<ProgramCounterType>
         }
         page_blocks.erase(it);
     }
+    lowest_page = next_lowest;
     return erase_locations;
 }
 
