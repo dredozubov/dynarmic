@@ -2111,6 +2111,12 @@ void A64EmitX64::StoreGuestX(int guest, const Xbyak::Reg64& src) {
 
 // Preserve the PC in rdx for unlinked dispatch. Match LocationDescriptor::UniqueHash.
 void A64EmitX64::EmitCurrentLocationDescriptor() {
+    // BR/BLR/RET already saved the next guest PC. A cached dispatch must
+    // still return to the system embedder when the current slice is spent.
+    if (conf.system && conf.enable_cycle_counting) {
+        code.cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
+        code.jle(code.GetForceReturnFromRunCodeAddress());
+    }
     code.mov(rdx, qword[r15 + JSO(pc)]);
     code.mov(rcx, A64::LocationDescriptor::pc_mask);
     code.and_(rcx, rdx);

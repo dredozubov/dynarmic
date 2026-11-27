@@ -27,6 +27,52 @@ public:
 };
 }
 
+TEST_CASE("A64 system cached indirect branches and returns respect the cycle budget", "[a64][system]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    REQUIRE(config.HasOptimization(OptimizationFlag::FastDispatch));
+    REQUIRE(config.HasOptimization(OptimizationFlag::ReturnStackBuffer));
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    constexpr u32 hvc = 0xd4000002;
+    u64 resume_pc = 0, remaining = 0;
+    SECTION("BR hits the fast dispatch table") {
+        // SUBS x0,x0,#1; CSEL x3,x1,x2,NE; BR x3; HVC #0
+        env.code_mem = {0xf1000400, 0x9a821023, 0xd61f0060, hvc};
+        jit.SetRegister(1, 0);
+        jit.SetRegister(2, 12);
+        remaining = 7;
+    }
+    SECTION("BLR and RET hit a warmed continuation") {
+        // BLR x4; HVC #0; (callee) ADD x0,x0,#1; RET
+        env.code_mem = {0xd63f0080, hvc, 0x91000400, 0xd65f03c0};
+        jit.SetRegister(4, 8);
+        resume_pc = 4;
+        remaining = 9;
+    }
+    // Run to the sentinel twice so a translated call site can push a linked
+    // return address. The sentinel also bounds the test on an unguarded JIT.
+    for (unsigned warm = 0; warm < 2; ++warm) {
+        jit.SetRegister(0, 8);
+        jit.SetPC(0);
+        env.ticks_left = 100;
+        REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+    }
+    jit.SetPC(0);
+    jit.SetRegister(0, 8);
+    env.ticks_left = 3;
+    REQUIRE(static_cast<u32>(jit.Run()) == 0);
+    REQUIRE(env.ticks_left == 0);
+    REQUIRE(jit.GetPC() == resume_pc);
+    REQUIRE(jit.GetRegister(0) == remaining);
+    env.ticks_left = 100;
+    REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+}
+
 TEST_CASE("A64 EL1 synchronous vectors and banked stack pointers", "[a64][system]") {
     using namespace Dynarmic;
     SystemTestEnv env;
