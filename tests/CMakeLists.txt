@@ -21,7 +21,7 @@ if ("A32" IN_LIST DYNARMIC_FRONTENDS)
 endif()
 
 if ("A64" IN_LIST DYNARMIC_FRONTENDS)
-    target_link_libraries(dynarmic_tests PRIVATE merry::oaknut)
+    target_link_libraries(dynarmic_tests PRIVATE merry::oaknut tsl::robin_map)
 
     target_sources(dynarmic_tests PRIVATE
         A64/a64.cpp
