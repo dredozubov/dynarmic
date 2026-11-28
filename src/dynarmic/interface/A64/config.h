@@ -13,6 +13,7 @@
 #include <optional>
 
 #include "dynarmic/interface/optimization_flags.h"
+#include "dynarmic/interface/A64/physical_ir_cache.h"
 #include "dynarmic/interface/A64/system_tlb.h"
 
 namespace Dynarmic {
@@ -207,6 +208,11 @@ struct SystemRegisters {
 };
 
 struct UserConfig {
+    PhysicalIRCache* physical_ir_cache = nullptr;
+    // Copy one execute-authorized 4 KiB page while its VM memory lock is held.
+    // The callback fills guest_pa, PAC and page mode; the JIT supplies location.
+    bool (*physical_ir_page)(UserCallbacks*, VAddr, PhysicalIRKey&, std::uint8_t*) = nullptr;
+
     UserCallbacks* callbacks;
 
     size_t processor_id = 0;

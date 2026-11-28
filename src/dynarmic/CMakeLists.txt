@@ -72,6 +72,7 @@ add_library(dynarmic
     interface/exclusive_monitor.h
     interface/optimization_flags.h
     ir/acc_type.h
+    ir/physical_template.cpp
     ir/basic_block.cpp
     ir/basic_block.h
     ir/cond.h

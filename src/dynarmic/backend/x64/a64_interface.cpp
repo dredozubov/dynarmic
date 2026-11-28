@@ -32,6 +32,7 @@
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/ir/basic_block.h"
+#include "dynarmic/ir/physical_template.h"
 #include "dynarmic/ir/opt/passes.h"
 
 namespace Dynarmic::A64 {
@@ -586,6 +587,73 @@ private:
         return GetBlock(A64::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true));
     }
 
+    IR::Block TranslateBlock(IR::LocationDescriptor location, A64::MemoryReadCodeFuncType get_code,
+                             A64::TranslationOptions topts) {
+        const A64::LocationDescriptor descriptor{location};
+        A64::PhysicalIRKey key{0, location.Value(), 0, 0};
+        std::array<u8, 4096> page;
+        // These two options can read outside the frontend's block extent.
+        const bool eligible = conf.system && conf.physical_ir_cache && conf.physical_ir_page &&
+                              !conf.link_import_stubs && !conf.fuse_svc_ret &&
+                              conf.physical_ir_page(conf.callbacks, descriptor.PC(), key, page.data());
+        const size_t offset = descriptor.PC() & 4095;
+        const u64 options = (u64(conf.optimizations) << 32) | u64(conf.dczid_el0 & 15) |
+                            (u64(polyfill_options.sha256) << 4) | (u64(polyfill_options.vector_multiply_widen) << 5) |
+                            (u64(topts.define_unpredictable_behaviour) << 6) | (u64(topts.hook_hint_instructions) << 7) |
+                            (u64(topts.pauth) << 8) | (u64(topts.native_casp128) << 9) |
+                            (u64(topts.wall_clock_cntpct) << 10) | (u64(conf.check_halt_on_memory_access) << 11) |
+                            (u64(conf.hook_data_cache_operations) << 12);
+        if (eligible) {
+            std::vector<u8> record;
+            const auto source = conf.physical_ir_cache->Lookup(key, record);
+            if (source != A64::IRCacheSource::Miss) {
+                if (auto cached = IR::DecodePhysicalTemplate(location, std::span(page).subspan(offset), record, options)) {
+                    conf.physical_ir_cache->Hit(source);
+                    return std::move(*cached);
+                }
+            }
+            // Both the source bytes recorded below and this translation come
+            // from the same execute-checked snapshot, even with a racing writer.
+            get_code = [&page, start = descriptor.PC()](u64 va) -> std::optional<u32> {
+                if ((start >> 12) != (va >> 12) || (va & 3)) return {};
+                u32 instruction;
+                std::memcpy(&instruction, page.data() + (va & 4095), sizeof(instruction));
+                return instruction;
+            };
+            topts.memory_read_code = get_code;
+        }
+        IR::Block ir_block = A64::Translate(descriptor, get_code, topts);
+        // A64MergeInterpretBlocksPass may fetch more code through callbacks.
+        // Interpret terminals do not qualify for the physical template format.
+        Optimization::PolyfillPass(ir_block, polyfill_options);
+        Optimization::A64CallbackConfigPass(ir_block, conf);
+        Optimization::NamingPass(ir_block);
+        if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
+            Optimization::A64GetSetElimination(ir_block);
+            Optimization::DeadCodeElimination(ir_block);
+        }
+        if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
+            Optimization::ConstantPropagation(ir_block);
+            Optimization::DeadCodeElimination(ir_block);
+        }
+        if (conf.HasOptimization(OptimizationFlag::MiscIROpt)) {
+            Optimization::A64MergeInterpretBlocksPass(ir_block, conf.callbacks);
+        }
+        if (conf.link_import_stubs && conf.HasOptimization(OptimizationFlag::ConstProp)) {
+            Optimization::A64StubLinkPass(ir_block, conf.callbacks);
+        }
+        Optimization::IdentityRemovalPass(ir_block);
+        Optimization::VerificationPass(ir_block);
+        if (eligible) {
+            const auto bytes = A64::LocationDescriptor(ir_block.EndLocation()).PC() - descriptor.PC();
+            if (bytes && bytes <= page.size() - offset) {
+                auto record = IR::EncodePhysicalTemplate(ir_block, std::span(page).subspan(offset, bytes), options);
+                if (!record.empty()) conf.physical_ir_cache->Store(key, record);
+            }
+        }
+        return ir_block;
+    }
+
     CodePtr GetBlock(IR::LocationDescriptor current_location) {
         // Shared mode: hold the mutex only for map lookup and Emit. IR Translate/opts run unlocked so
         // other threads can still LookupBlock/Emit. A concurrent Invalidate bumps invalidate_gen; if it
@@ -744,26 +812,7 @@ private:
             topts.wall_clock_cntpct = conf.wall_clock_cntpct;
             topts.memory_read_code = get_code;
             topts.fuse_svc_ret = conf.fuse_svc_ret;
-            IR::Block ir_block = A64::Translate(A64::LocationDescriptor{current_location}, get_code, topts);
-            Optimization::PolyfillPass(ir_block, polyfill_options);
-            Optimization::A64CallbackConfigPass(ir_block, conf);
-            Optimization::NamingPass(ir_block);
-            if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
-                Optimization::A64GetSetElimination(ir_block);
-                Optimization::DeadCodeElimination(ir_block);
-            }
-            if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
-                Optimization::ConstantPropagation(ir_block);
-                Optimization::DeadCodeElimination(ir_block);
-            }
-            if (conf.HasOptimization(OptimizationFlag::MiscIROpt)) {
-                Optimization::A64MergeInterpretBlocksPass(ir_block, conf.callbacks);
-            }
-            if (conf.link_import_stubs && conf.HasOptimization(OptimizationFlag::ConstProp)) {
-                Optimization::A64StubLinkPass(ir_block, conf.callbacks);
-            }
-            Optimization::IdentityRemovalPass(ir_block);
-            Optimization::VerificationPass(ir_block);
+            IR::Block ir_block = TranslateBlock(current_location, get_code, topts);
             const size_t guest_instructions = ir_block.CycleCount();
 
             if (conf.shared_translations) {
