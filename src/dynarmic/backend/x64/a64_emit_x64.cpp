@@ -351,8 +351,9 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool trained_memo
         const bool run_access = trained_memory && OrdinaryRunAccess(*inst);
         if (run_access && !last_grouped_access)
             last_grouped_access = EndOfMemoryRun(iter, block.end());
-        if (run_access && last_grouped_access) {
-            const bool last = inst == last_grouped_access;
+        const bool single_read = run_access && conf.system_single_read64 && inst->GetOpcode() == IR::Opcode::A64ReadMemory64;
+        if (run_access && (last_grouped_access || single_read)) {
+            const bool last = !last_grouped_access || inst == last_grouped_access;
             EmitSystemRun64(ctx, inst, last);
             if (last) last_grouped_access = nullptr;
         } else switch (inst->GetOpcode()) {
