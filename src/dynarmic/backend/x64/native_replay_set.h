@@ -178,9 +178,11 @@ private:
     }
 
     void grow() {
-        auto old = std::move(sets);
-        set_count *= 2;
-        sets.resize(set_count);
+        // Allocate before publishing the new mask or moving any live entries.
+        static_assert(std::is_nothrow_move_assignable_v<Block>);
+        std::vector<Set> old(set_count * 2);
+        sets.swap(old);
+        set_count = sets.size();
         for (auto& source : old) {
             // The extra index bit can only split an old set. Preserve each
             // resident's age and its order relative to the next victim.

@@ -1730,6 +1730,23 @@ TEST_CASE("A64 native replay grows only for distinct verified eviction returns",
         CHECK(cache.size() <= 64);
     }
 
+    SECTION("hard reset cannot carry pressure or victim identities into a new slab") {
+        const auto tags = addresses(4);
+        const auto fill = [&] {
+            for (const auto& bucket : tags)
+                for (unsigned i = 0; i < 4; ++i) put(bucket[i], bucket[i], NativeReuse::Repeated);
+        };
+        fill();
+        put(tags[0][4], tags[0][4], NativeReuse::Repeated);
+        put(tags[0][0], tags[0][0], NativeReuse::Repeated);
+        put(tags[1][4], tags[1][4], NativeReuse::Repeated);
+        cache.clear();
+        fill();
+        put(tags[2][4], tags[2][4], NativeReuse::Repeated);
+        put(tags[2][0], tags[2][0], NativeReuse::Repeated);
+        CHECK(cache.capacity() == 16);
+    }
+
     SECTION("streams, changed generations, and one contested set do not grow") {
         const auto tags = addresses(4);
         for (unsigned pass = 0; pass < 16; ++pass) {
