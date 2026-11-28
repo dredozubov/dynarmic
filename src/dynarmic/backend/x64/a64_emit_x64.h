@@ -96,6 +96,8 @@ public:
     void SetConstantPoolRegion(const std::vector<u8>& pool, size_t region_off);
 
     void ClearCache() override;
+    void SuspendSystemBlocks();
+    void RestoreSystemBlock(IR::LocationDescriptor location, BlockDescriptor block, size_t guest_bytes);
 
     // x86sim: true when any translated (or static-image) block was found in the ranges
     bool InvalidateCacheRanges(const boost::icl::interval_set<u64>& ranges);

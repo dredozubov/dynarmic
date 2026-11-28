@@ -27,6 +27,7 @@ public:
     virtual void Store(const PhysicalIRKey&, const std::vector<std::uint8_t>&) = 0;
     virtual void Hit(IRCacheSource) = 0;
     virtual void InvalidatePage(std::uint64_t guest_pa) = 0;
+    virtual void NativeReplays(std::uint64_t) {}
 };
 
 }  // namespace Dynarmic::A64

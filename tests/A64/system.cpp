@@ -1468,3 +1468,109 @@ TEST_CASE("A64 physical IR reuses relative links across virtual aliases and a pa
     CHECK(cache.hits[0] == 1);
     CHECK(env.reads[0] == std::vector<size_t>{128, 4096, 128, 4096, 128, 4096});
 }
+
+TEST_CASE("A64 private native replay validates retired branch and return targets", "[a64][system][physical-ir]") {
+    using namespace Dynarmic;
+    struct Cache final : A64::PhysicalIRCache {
+        size_t lookups = 0;
+        u64 replays = 0;
+        A64::IRCacheSource Lookup(const A64::PhysicalIRKey&, std::vector<u8>&) override {
+            ++lookups;
+            return A64::IRCacheSource::Miss;
+        }
+        void Store(const A64::PhysicalIRKey&, const std::vector<u8>&) override {}
+        void Hit(A64::IRCacheSource) override {}
+        void InvalidatePage(u64) override {}
+        void NativeReplays(u64 hits) override { replays += hits; }
+    } cache;
+    struct Env final : SystemTestEnv {
+        u64 pa_base = 0, pac = 0, mode = 0;
+        bool deny_target = false;
+        std::optional<u32> MemoryReadCode(u64 va) override {
+            if (deny_target && va == 64) return {};
+            return SystemTestEnv::MemoryReadCode(va);
+        }
+        void ExceptionRaised(u64 va, A64::Exception e) override {
+            REQUIRE(e == A64::Exception::NoExecuteFault);
+            sys.data_abort = {va, 0x8600000f};
+            cpu->HaltExecution(HaltReason::MemoryAbort);
+        }
+    } env;
+    env.code_mem.resize(1024);
+    env.code_mem[0] = 0x94000010; // BL 64
+    env.code_mem[1] = 0x91000400; // return site: ADD X0,#1; HVC
+    env.code_mem[2] = 0xd4000002;
+    env.code_mem[16] = 0x91000800; // callee: ADD X0,#2; RET
+    env.code_mem[17] = 0xd65f03c0;
+    A64::UserConfig conf{};
+    conf.callbacks = &env;
+    conf.system = &env.sys;
+    conf.check_halt_on_memory_access = true;
+    conf.physical_ir_cache = &cache;
+    conf.physical_ir_fetch = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out, size_t size) {
+        auto& e = *static_cast<Env*>(cb);
+        if (va >= 4096 || size > 4096 - va || (e.deny_target && va == 64)) return false;
+        key.guest_pa = e.pa_base + va;
+        key.pac_profile = e.pac;
+        key.page_mode = e.mode;
+        std::memcpy(out, reinterpret_cast<const u8*>(e.code_mem.data()) + va, size);
+        return true;
+    };
+    {
+        A64::Jit jit(conf);
+        env.cpu = &jit;
+        const auto run = [&] {
+            jit.SetPC(0);
+            jit.SetRegister(0, 0);
+            env.ticks_left = 32;
+            return jit.Run();
+        };
+        const auto expect = [&](u64 value) {
+            REQUIRE(Has(run(), HaltReason::Hypercall));
+            REQUIRE(jit.GetRegister(0) == value);
+        };
+        expect(3);
+        expect(3); // Warm the direct BL and its RSB return site.
+        const size_t compiled = cache.lookups;
+        REQUIRE(compiled == 3);
+        jit.InvalidateSystemTranslations();
+        expect(3);
+        REQUIRE(cache.lookups == compiled);
+
+        SECTION("changed bytes at a direct link target") {
+            env.code_mem[16] = 0x91001000; // ADD X0,#4
+            jit.InvalidateSystemTranslations();
+            expect(5);
+            REQUIRE(cache.lookups == compiled + 1);
+        }
+        SECTION("changed bytes at a return target after range invalidation") {
+            env.code_mem[1] = 0x91000c00; // ADD X0,#3
+            jit.InvalidateCacheRange(4, 4);
+            expect(5);
+            REQUIRE(cache.lookups == compiled + 1);
+        }
+        SECTION("identical bytes at a different PA, PAC profile or page mode") {
+            for (u64* field : {&env.pa_base, &env.pac, &env.mode}) {
+                const auto before = cache.lookups;
+                *field += 4096;
+                jit.InvalidateSystemTranslations();
+                expect(3);
+                REQUIRE(cache.lookups == before + compiled);
+            }
+        }
+        SECTION("execute permission revoked at a linked target") {
+            env.deny_target = true;
+            jit.InvalidateSystemTranslations();
+            run();
+            REQUIRE(env.sys.far_el1 == 64);
+            REQUIRE(env.sys.esr_el1 == 0x8600000f);
+            REQUIRE(jit.GetRegister(0) == 0);
+        }
+        SECTION("a hard slab rewind discards all native addresses") {
+            jit.ClearCache();
+            expect(3);
+            REQUIRE(cache.lookups == 2 * compiled);
+        }
+    }
+    REQUIRE(cache.replays >= 3);
+}

@@ -233,7 +233,9 @@ public:
         }
     }
 
-    ~Impl() = default;
+    ~Impl() {
+        if (native_replays) conf.physical_ir_cache->NativeReplays(native_replays);
+    }
 
     void Pretranslate(u64 location_descriptor) {
         // System fetch callbacks use the current EL, including for pretranslation.
@@ -587,8 +589,29 @@ private:
         return GetBlock(A64::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true));
     }
 
+    struct NativeBlock {
+        PhysicalIRKey key{};
+        std::vector<u8> instructions;
+        A64EmitX64::BlockDescriptor block{};
+    };
+
+    CodePtr TryNativeBlock(IR::LocationDescriptor location) {
+        const auto it = native_blocks.find(location.Value());
+        if (it == native_blocks.end()) return nullptr;
+        const auto& entry = it->second;
+        const auto desc = A64::LocationDescriptor(location);
+        PhysicalIRKey key{0, desc.SetPC(0).UniqueHash(), 0, 0};
+        std::array<u8, max_native_bytes> bytes;
+        if (!conf.physical_ir_fetch(conf.callbacks, desc.PC(), key, bytes.data(), entry.instructions.size()) ||
+            key != entry.key || !std::equal(entry.instructions.begin(), entry.instructions.end(), bytes.begin()))
+            return nullptr;
+        emitter.RestoreSystemBlock(location, entry.block, entry.instructions.size());
+        ++native_replays;
+        return entry.block.entrypoint;
+    }
+
     IR::Block TranslateBlock(IR::LocationDescriptor location, A64::MemoryReadCodeFuncType get_code,
-                             A64::TranslationOptions topts) {
+                             A64::TranslationOptions topts, NativeBlock& native) {
         const A64::LocationDescriptor descriptor{location};
         A64::PhysicalIRKey key{0, descriptor.SetPC(0).UniqueHash(), 0, 0};
         std::array<u8, 4096> page;
@@ -607,6 +630,14 @@ private:
                             (u64(topts.wall_clock_cntpct) << 10) | (u64(conf.check_halt_on_memory_access) << 11) |
                             (u64(conf.hook_data_cache_operations) << 12);
         size_t captured = prefix;
+        const auto save_native_source = [&](size_t bytes) {
+            // Keep only instruction spans proven by the physical IR format.
+            // Fastmem can recompile a block with a different fault strategy.
+            if (bytes > max_native_bytes || conf.fastmem_pointer || emitter.aot_successors ||
+                (native_blocks.size() >= max_native_blocks && !native_blocks.contains(location.Value()))) return;
+            native.key = key;
+            native.instructions.assign(page.begin(), page.begin() + bytes);
+        };
         const auto read_snapshot = [&](u64 va) -> std::optional<u32> {
             const auto distance = va - descriptor.PC();
             if ((va & 3) || distance > captured - 4) return {};
@@ -623,7 +654,10 @@ private:
                 if (source == A64::IRCacheSource::Miss) return {};
                 auto block = IR::DecodePhysicalTemplate(location, std::span(page).first(captured),
                                                         physical_record, options, physical_references, source_bytes);
-                if (block) conf.physical_ir_cache->Hit(source);
+                if (block) {
+                    conf.physical_ir_cache->Hit(source);
+                    save_native_source(source_bytes);
+                }
                 return block;
             };
             if (auto cached = decode()) return std::move(*cached);
@@ -675,7 +709,10 @@ private:
             const auto bytes = A64::LocationDescriptor(ir_block.EndLocation()).PC() - descriptor.PC();
             if (bytes && bytes <= captured) {
                 auto record = IR::EncodePhysicalTemplate(ir_block, std::span(page).first(bytes), options);
-                if (!record.empty()) conf.physical_ir_cache->Store(key, record);
+                if (!record.empty()) {
+                    conf.physical_ir_cache->Store(key, record);
+                    save_native_source(bytes);
+                }
             }
         }
         return ir_block;
@@ -794,6 +831,9 @@ private:
                 auto& root = jit_state.lower_code_ttbr0[(current_location.Value() & A64::LocationDescriptor::el1_mask) != 0];
                 if (!root) root = jit_state.system->ttbr0_el1;
             }
+            if (!native_blocks.empty() && !emitter.aot_successors) {
+                if (const auto entry = TryNativeBlock(current_location)) return entry;
+            }
             timespec t0;
             clock_gettime(CLOCK_MONOTONIC, &t0);
 
@@ -839,7 +879,8 @@ private:
             topts.wall_clock_cntpct = conf.wall_clock_cntpct;
             topts.memory_read_code = get_code;
             topts.fuse_svc_ret = conf.fuse_svc_ret;
-            IR::Block ir_block = TranslateBlock(current_location, get_code, topts);
+            NativeBlock native;
+            IR::Block ir_block = TranslateBlock(current_location, get_code, topts, native);
             const size_t guest_instructions = ir_block.CycleCount();
 
             if (conf.shared_translations) {
@@ -865,7 +906,12 @@ private:
 
             const auto start_code = block_of_code.getCurr<const u8*>();
             // Emit may re-enter GetBlock via LookupBlock (block linking); recursive_mutex allows that.
-            const CodePtr entrypoint = emitter.Emit(ir_block).entrypoint;
+            const auto emitted = emitter.Emit(ir_block);
+            const CodePtr entrypoint = emitted.entrypoint;
+            if (!native.instructions.empty()) {
+                native.block = emitted;
+                native_blocks.insert_or_assign(current_location.Value(), std::move(native));
+            }
             timespec t1;
             clock_gettime(CLOCK_MONOTONIC, &t1);
             shared->stats.blocks++;
@@ -885,6 +931,7 @@ private:
             ClearHalt(HaltReason::CacheInvalidation);
 
             using Range = boost::icl::discrete_interval<u64>;
+            const bool suspend = jit_state.system_flush_pending == Flush::All && !invalidate_entire_cache && !native_blocks.empty();
             if (jit_state.system_flush_pending == Flush::All) invalidate_entire_cache = true;
             if (jit_state.system_flush_pending == Flush::Page) {
                 const u64 page = jit_state.system_flush_page;
@@ -910,7 +957,11 @@ private:
             }
 
             jit_state.ResetRSB();
-            if (invalidate_entire_cache) {
+            if (suspend) {
+                emitter.SuspendSystemBlocks();
+            } else if (invalidate_entire_cache) {
+                // Explicit clears and slab pressure can overwrite every saved host address.
+                native_blocks.clear();
                 block_of_code.ClearCache();
                 emitter.ClearCache();
             } else {
@@ -973,6 +1024,10 @@ private:
     // One executing owner per Jit. Decoding never keeps references into these buffers.
     std::vector<u8> physical_record;
     std::vector<IR::Inst*> physical_references;
+    static constexpr size_t max_native_bytes = 512;
+    static constexpr size_t max_native_blocks = 32768;
+    tsl::robin_map<u64, NativeBlock> native_blocks;
+    u64 native_replays = 0;
     A64JitState jit_state;
     BlockOfCode& block_of_code;
     A64EmitX64& emitter;

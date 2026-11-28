@@ -1993,6 +1993,33 @@ void A64EmitX64::ClearCache() {
     reloc_entries.clear();
 }
 
+void A64EmitX64::SuspendSystemBlocks() {
+    ASSERT(conf.system && !conf.shared_translations && !static_image.active);
+    code.EnableWriting();
+    for (const auto& [location, block] : block_descriptors) {
+        // This includes links and RSB pushes in already dormant blocks.
+        // Clear the fast dispatch table once after unlinking every target.
+        EmitX64::Unpatch(location);
+    }
+    code.DisableWriting();
+    block_descriptors.clear();
+    lf_map.Clear();
+    block_ranges.ClearCache();
+    ClearFastDispatchTable();
+}
+
+void A64EmitX64::RestoreSystemBlock(IR::LocationDescriptor location, BlockDescriptor block, size_t guest_bytes) {
+    ASSERT(conf.system && !conf.shared_translations && !static_image.active);
+    code.EnableWriting();
+    SCOPE_EXIT { code.DisableWriting(); };
+    const auto pc = A64::LocationDescriptor(location).PC();
+    block_ranges.AddRange(boost::icl::discrete_interval<u64>::closed(pc, pc + guest_bytes - 1), location);
+    block_descriptors.emplace(location, block);
+    lf_map.Set(location.Value(), block.entrypoint);
+    Patch(location, block.entrypoint);
+    // This address and extent already have a perf symbol from their original emit.
+}
+
 bool A64EmitX64::InvalidateCacheRanges(const boost::icl::interval_set<u64>& ranges) {
     auto locations = block_ranges.InvalidateRanges(ranges);
     if (static_image.active) {
