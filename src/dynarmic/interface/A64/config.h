@@ -498,6 +498,7 @@ struct UserConfig {
     void (*system_pair64)(UserCallbacks*, VAddr, Vector&, bool write) = nullptr;
     // Repeated, byte-checked blocks only. A run ends before any other
     // callback or control transfer. The owner must release on a fault.
+    bool system_single_read64 = false; // LastRead can also serve one isolated trained scalar load.
     std::uint64_t (*system_run64)(UserCallbacks*, VAddr, std::uint64_t value, SystemRun64) = nullptr;
     void (*system_pair_run64)(UserCallbacks*, VAddr, Vector&, SystemRun64) = nullptr;
 };
