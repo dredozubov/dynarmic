@@ -593,10 +593,13 @@ private:
         A64::PhysicalIRKey key{0, descriptor.SetPC(0).UniqueHash(), 0, 0};
         std::array<u8, 4096> page;
         // These two options can read outside the frontend's block extent.
-        const bool eligible = conf.system && conf.physical_ir_cache && conf.physical_ir_page &&
-                              !conf.link_import_stubs && !conf.fuse_svc_ret &&
-                              conf.physical_ir_page(conf.callbacks, descriptor.PC(), key, page.data());
-        const size_t offset = descriptor.PC() & 4095;
+        const size_t remaining = 4096 - (descriptor.PC() & 4095);
+        const size_t prefix = std::min<size_t>(128, remaining);
+        const auto fetch = [&](size_t size) {
+            return conf.physical_ir_fetch(conf.callbacks, descriptor.PC(), key, page.data(), size);
+        };
+        bool eligible = conf.system && conf.physical_ir_cache && conf.physical_ir_fetch &&
+                        !conf.link_import_stubs && !conf.fuse_svc_ret && fetch(prefix);
         const u64 options = (u64(conf.optimizations) << 32) | u64(conf.dczid_el0 & 15) |
                             (u64(polyfill_options.sha256) << 4) | (u64(polyfill_options.vector_multiply_widen) << 5) |
                             (u64(topts.define_unpredictable_behaviour) << 6) | (u64(topts.hook_hint_instructions) << 7) |
@@ -604,19 +607,31 @@ private:
                             (u64(topts.wall_clock_cntpct) << 10) | (u64(conf.check_halt_on_memory_access) << 11) |
                             (u64(conf.hook_data_cache_operations) << 12);
         if (eligible) {
-            const auto source = conf.physical_ir_cache->Lookup(key, physical_record);
-            if (source != A64::IRCacheSource::Miss) {
-                if (auto cached = IR::DecodePhysicalTemplate(location, std::span(page).subspan(offset), physical_record, options, physical_references)) {
-                    conf.physical_ir_cache->Hit(source);
-                    return std::move(*cached);
+            const auto original = key;
+            auto source = conf.physical_ir_cache->Lookup(key, physical_record);
+            const auto decode = [&](size_t size) -> std::optional<IR::Block> {
+                if (source == A64::IRCacheSource::Miss) return {};
+                auto block = IR::DecodePhysicalTemplate(location, std::span(page).first(size),
+                                                        physical_record, options, physical_references);
+                if (block) conf.physical_ir_cache->Hit(source);
+                return block;
+            };
+            if (auto cached = decode(prefix)) return std::move(*cached);
+            // A short miss is not a guest instruction-fetch fault. Recapture the
+            // entire remaining page with a fresh execute walk before translating.
+            if (prefix < remaining) {
+                eligible = fetch(remaining);
+                if (eligible) {
+                    if (key != original) source = conf.physical_ir_cache->Lookup(key, physical_record);
+                    if (auto cached = decode(remaining)) return std::move(*cached);
                 }
             }
-            // Both the source bytes recorded below and this translation come
-            // from the same execute-checked snapshot, even with a racing writer.
-            get_code = [&page, start = descriptor.PC()](u64 va) -> std::optional<u32> {
-                if ((start >> 12) != (va >> 12) || (va & 3)) return {};
+        }
+        if (eligible) {
+            get_code = [&page, remaining, start = descriptor.PC()](u64 va) -> std::optional<u32> {
+                if (va < start || (va & 3) || va - start > remaining - 4) return {};
                 u32 instruction;
-                std::memcpy(&instruction, page.data() + (va & 4095), sizeof(instruction));
+                std::memcpy(&instruction, page.data() + (va - start), sizeof(instruction));
                 return instruction;
             };
             topts.memory_read_code = get_code;
@@ -645,8 +660,8 @@ private:
         Optimization::VerificationPass(ir_block);
         if (eligible) {
             const auto bytes = A64::LocationDescriptor(ir_block.EndLocation()).PC() - descriptor.PC();
-            if (bytes && bytes <= page.size() - offset) {
-                auto record = IR::EncodePhysicalTemplate(ir_block, std::span(page).subspan(offset, bytes), options);
+            if (bytes && bytes <= remaining) {
+                auto record = IR::EncodePhysicalTemplate(ir_block, std::span(page).first(bytes), options);
                 if (!record.empty()) conf.physical_ir_cache->Store(key, record);
             }
         }

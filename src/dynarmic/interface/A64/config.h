@@ -488,9 +488,9 @@ struct UserConfig {
     /// Receives the instruction PC, original instruction and Rt value.
     void (*observe_tlbi_is)(UserCallbacks*, VAddr, std::uint32_t, std::uint64_t, SystemTlbiClass) = nullptr;
     PhysicalIRCache* physical_ir_cache = nullptr;
-    // Copy one execute-authorized 4 KiB page while its VM memory lock is held.
+    // Copy bytes from the current PC under the VM memory lock after checking execute access.
     // The callback fills guest_pa, PAC and page mode; the JIT supplies location.
-    bool (*physical_ir_page)(UserCallbacks*, VAddr, PhysicalIRKey&, std::uint8_t*) = nullptr;
+    bool (*physical_ir_fetch)(UserCallbacks*, VAddr, PhysicalIRKey&, std::uint8_t*, size_t bytes) = nullptr;
 };
 
 }  // namespace A64

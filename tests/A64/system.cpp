@@ -1407,7 +1407,9 @@ TEST_CASE("A64 physical IR reuses relative links across virtual aliases and a pa
         void Hit(A64::IRCacheSource) override { ++hits[last_pa]; }
         void InvalidatePage(u64) override {}
     } cache;
-    SystemTestEnv env;
+    struct FetchEnv final : SystemTestEnv {
+        std::map<u64, std::vector<size_t>> reads;
+    } env;
     env.code_mem.resize(2048);
     env.code_mem[1023] = 0x91000400; // ADD X0,X0,#1; falls through the page boundary
     env.code_mem[1024] = 0x14000002; // B +8
@@ -1419,11 +1421,12 @@ TEST_CASE("A64 physical IR reuses relative links across virtual aliases and a pa
     config.callbacks = &env;
     config.check_halt_on_memory_access = true;
     config.physical_ir_cache = &cache;
-    config.physical_ir_page = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out) {
-        auto& e = *static_cast<SystemTestEnv*>(cb);
+    config.physical_ir_fetch = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out, size_t size) {
+        auto& e = *static_cast<FetchEnv*>(cb);
         if (va < e.code_mem_start_address || va - e.code_mem_start_address >= 8192) return false;
         key.guest_pa = va - e.code_mem_start_address;
-        std::memcpy(out, e.code_mem.data() + (key.guest_pa & ~4095ull) / 4, 4096);
+        e.reads[key.guest_pa].push_back(size);
+        std::memcpy(out, e.code_mem.data() + key.guest_pa / 4, size);
         return true;
     };
     const auto run = [&](u64 alias) {
@@ -1442,4 +1445,26 @@ TEST_CASE("A64 physical IR reuses relative links across virtual aliases and a pa
     CHECK(cache.hits[4092] == 1);
     CHECK(cache.hits[4096] == 1);
     CHECK(cache.hits[4104] == 0); // the ADR/HVC record needs its generating PC
+    CHECK(env.reads[4096] == std::vector<size_t>{128, 4096, 128});
+
+    // An instruction changed beyond the short prefix must retire a long record
+    // even when it came from another process and has no live invalidation tag.
+    std::fill_n(env.code_mem.begin(), 64, 0x91000400);
+    env.code_mem[64] = 0xd4000002;
+    const auto run_long = [&](u64 expected) {
+        A64::Jit jit(config);
+        env.cpu = &jit;
+        jit.SetPC(env.code_mem_start_address);
+        env.ticks_left = 100;
+        REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+        REQUIRE(jit.GetRegister(0) == expected);
+        REQUIRE(jit.GetPC() == env.code_mem_start_address + 260);
+    };
+    run_long(64);
+    run_long(64);
+    CHECK(cache.hits[0] == 1);
+    env.code_mem[55] = 0x91000800; // ADD X0,X0,#2
+    run_long(65);
+    CHECK(cache.hits[0] == 1);
+    CHECK(env.reads[0] == std::vector<size_t>{128, 4096, 128, 4096, 128, 4096});
 }
