@@ -22,7 +22,11 @@
 namespace Dynarmic::IR {
 
 Block::Block(const LocationDescriptor& location)
-        : location{location}, end_location{location}, cond{Cond::AL}, instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), 4096)} {}
+        : Block{location, 4096} {}
+
+Block::Block(const LocationDescriptor& location, std::size_t instructions_per_slab)
+        : location{location}, end_location{location}, cond{Cond::AL},
+          instruction_alloc_pool{std::make_unique<Common::Pool>(sizeof(Inst), std::max<std::size_t>(1, instructions_per_slab))} {}
 
 Block::~Block() = default;
 

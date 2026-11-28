@@ -348,7 +348,7 @@ std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::sp
     auto terminal = decode_end(r, current.PC() - original.PC());
     if (!r.ok || !terminal)
         return {};
-    Block block{location};
+    Block block{location, count};
     block.SetTerminal(std::move(*terminal));
     block.CycleCount() = length / 4;
     block.SetEndLocation(A64::LocationDescriptor(location).AdvancePC(length));

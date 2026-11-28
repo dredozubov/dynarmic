@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -43,6 +44,7 @@ public:
     using const_reverse_iterator = InstructionList::const_reverse_iterator;
 
     explicit Block(const LocationDescriptor& location);
+    Block(const LocationDescriptor& location, std::size_t instructions_per_slab);
     ~Block();
 
     Block(const Block&) = delete;
