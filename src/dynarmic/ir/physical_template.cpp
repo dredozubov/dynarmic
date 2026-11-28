@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 #include <unordered_map>
 
@@ -13,7 +14,7 @@
 
 namespace Dynarmic::IR {
 namespace {
-constexpr u32 version = 1;
+constexpr u32 version = 2;
 constexpr size_t max_ops = 8192;
 enum class Arg : u8 { Ref,
                       Empty,
@@ -64,6 +65,25 @@ struct Reader {
     }
 };
 
+// Only these instruction forms have a VA-independent IR body. B/B.cond
+// retain their PC dependency exclusively in LinkBlock terminal descriptors.
+// Other forms, including ADR(P), BL, literal loads, faults and HVC, keep
+// their original virtual address as an additional guard.
+bool relocatable(std::span<const u8> instructions) {
+    for (size_t i = 0; i < instructions.size(); i += 4) {
+        u32 op;
+        std::memcpy(&op, instructions.data() + i, sizeof(op));
+        const bool add_sub_imm = (op & 0x1f800000) == 0x11000000;
+        const bool movz64 = (op & 0xff800000) == 0xd2800000;
+        const bool b = (op & 0xfc000000) == 0x14000000;
+        const bool bcond = (op & 0xff000010) == 0x54000000;
+        const bool br_ret = (op & 0xfffffc1f) == 0xd61f0000 || (op & 0xfffffc1f) == 0xd65f0000;
+        if (!(add_sub_imm || movz64 || b || bcond || br_ret || op == 0xd503201f))
+            return false;
+    }
+    return true;
+}
+
 bool encode_end(Writer& w, const Terminal& t) {
     if (boost::get<Term::ReturnToDispatch>(&t))
         w.tag(End::Return);
@@ -92,10 +112,14 @@ bool encode_end(Writer& w, const Terminal& t) {
     return true;
 }
 
-std::optional<Terminal> decode_end(Reader& r, size_t depth = 0) {
+std::optional<Terminal> decode_end(Reader& r, u64 delta, size_t depth = 0) {
     if (depth >= 8 || !r.ok)
         return {};
     const auto tag = End(r.word<u8>());
+    const auto read_target = [&] {
+        const A64::LocationDescriptor target{LocationDescriptor{r.word<u64>()}};
+        return target.SetPC(target.PC() + delta);
+    };
     switch (tag) {
     case End::Return:
         return Term::ReturnToDispatch{};
@@ -104,11 +128,11 @@ std::optional<Terminal> decode_end(Reader& r, size_t depth = 0) {
     case End::Dispatch:
         return Term::FastDispatchHint{};
     case End::Link:
-        return Term::LinkBlock{LocationDescriptor{r.word<u64>()}};
+        return Term::LinkBlock{read_target()};
     case End::FastLink:
-        return Term::LinkBlockFast{LocationDescriptor{r.word<u64>()}};
+        return Term::LinkBlockFast{read_target()};
     case End::Halt: {
-        auto child = decode_end(r, depth + 1);
+        auto child = decode_end(r, delta, depth + 1);
         if (child)
             return Term::CheckHalt{std::move(*child)};
         break;
@@ -118,8 +142,8 @@ std::optional<Terminal> decode_end(Reader& r, size_t depth = 0) {
         const auto cond = tag == End::If ? Cond(r.word<u8>()) : Cond::AL;
         if (cond > Cond::NV)
             return {};
-        auto yes = decode_end(r, depth + 1);
-        auto no = decode_end(r, depth + 1);
+        auto yes = decode_end(r, delta, depth + 1);
+        auto no = decode_end(r, delta, depth + 1);
         if (!yes || !no)
             return {};
         if (tag == End::If)
@@ -269,6 +293,7 @@ std::vector<u8> EncodePhysicalTemplate(const Block& block, std::span<const u8> i
     w.word(version);
     w.word(options);
     w.word(block.Location().Value());
+    w.word(u8(relocatable(instructions)));
     w.word(u16(instructions.size()));
     w.out.insert(w.out.end(), instructions.begin(), instructions.end());
     w.word(u16(block.size()));
@@ -291,16 +316,24 @@ std::vector<u8> EncodePhysicalTemplate(const Block& block, std::span<const u8> i
 
 std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::span<const u8> code, std::span<const u8> record, u64 options) {
     Reader r{record};
-    if (r.word<u32>() != version || r.word<u64>() != options || r.word<u64>() != location.Value())
+    if (r.word<u32>() != version || r.word<u64>() != options)
+        return {};
+    const A64::LocationDescriptor original{LocationDescriptor{r.word<u64>()}};
+    const A64::LocationDescriptor current{location};
+    const auto can_rebase = r.word<u8>();
+    if (can_rebase > 1 || original.SetPC(0) != current.SetPC(0) ||
+        ((original.PC() ^ current.PC()) & 4095) || (!can_rebase && original != current))
         return {};
     const auto length = r.word<u16>();
     if (length == 0 || length % 4 || length > code.size() || length > r.rest.size() || !std::equal(r.rest.begin(), r.rest.begin() + length, code.begin()))
+        return {};
+    if (original != current && !relocatable(code.first(length)))
         return {};
     r.rest = r.rest.subspan(length);
     const auto count = r.word<u16>();
     if (count > max_ops || size_t(count) * 2 > r.rest.size())
         return {};
-    auto terminal = decode_end(r);
+    auto terminal = decode_end(r, current.PC() - original.PC());
     if (!r.ok || !terminal)
         return {};
     Block block{location};

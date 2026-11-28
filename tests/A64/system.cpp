@@ -1383,3 +1383,62 @@ TEST_CASE("A64 pretranslated missing code can become executable before first ent
     REQUIRE(jit.GetRegister(1) == 1);
     REQUIRE(env.execute_faults == 0);
 }
+
+TEST_CASE("A64 physical IR reuses relative links across virtual aliases and a page boundary", "[a64][system][physical-ir]") {
+    using namespace Dynarmic;
+    struct Cache final : A64::PhysicalIRCache {
+        using Key = std::tuple<u64, u64, u64, u64>;
+        std::map<Key, std::vector<u8>> records;
+        std::map<u64, unsigned> hits;
+        u64 last_pa{};
+        static Key as_tuple(const A64::PhysicalIRKey& k) {
+            return {k.guest_pa, k.location, k.pac_profile, k.page_mode};
+        }
+        A64::IRCacheSource Lookup(const A64::PhysicalIRKey& key, std::vector<u8>& out) override {
+            last_pa = key.guest_pa;
+            const auto it = records.find(as_tuple(key));
+            if (it == records.end()) return A64::IRCacheSource::Miss;
+            out = it->second;
+            return A64::IRCacheSource::Memory;
+        }
+        void Store(const A64::PhysicalIRKey& key, const std::vector<u8>& in) override {
+            records[as_tuple(key)] = in;
+        }
+        void Hit(A64::IRCacheSource) override { ++hits[last_pa]; }
+        void InvalidatePage(u64) override {}
+    } cache;
+    SystemTestEnv env;
+    env.code_mem.resize(2048);
+    env.code_mem[1023] = 0x91000400; // ADD X0,X0,#1; falls through the page boundary
+    env.code_mem[1024] = 0x14000002; // B +8
+    env.code_mem[1025] = 0xd4200000; // BRK if a link is rebased incorrectly
+    env.code_mem[1026] = 0x10000001; // ADR X1,.
+    env.code_mem[1027] = 0xd4000002; // HVC #0
+    A64::UserConfig config{};
+    config.system = &env.sys;
+    config.callbacks = &env;
+    config.physical_ir_cache = &cache;
+    config.physical_ir_page = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out) {
+        auto& e = *static_cast<SystemTestEnv*>(cb);
+        if (va < e.code_mem_start_address || va - e.code_mem_start_address >= 8192) return false;
+        key.guest_pa = va - e.code_mem_start_address;
+        std::memcpy(out, e.code_mem.data() + (key.guest_pa & ~4095ull) / 4, 4096);
+        return true;
+    };
+    const auto run = [&](u64 alias) {
+        env.code_mem_start_address = alias;
+        A64::Jit jit(config);
+        env.cpu = &jit;
+        jit.SetPC(alias + 4092);
+        env.ticks_left = 10;
+        REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+        REQUIRE(jit.GetRegister(0) == 1);
+        REQUIRE(jit.GetRegister(1) == alias + 4104);
+        REQUIRE(jit.GetPC() == alias + 4112);
+    };
+    run(0x20000);
+    run(0x80000);
+    CHECK(cache.hits[4092] == 1);
+    CHECK(cache.hits[4096] == 1);
+    CHECK(cache.hits[4104] == 0); // the ADR/HVC record needs its generating PC
+}

@@ -8,7 +8,7 @@ namespace Dynarmic::A64 {
 
 struct PhysicalIRKey {
     std::uint64_t guest_pa;
-    std::uint64_t location;  // Virtual PC, EL, FPCR and single-step mode.
+    std::uint64_t location;  // EL, FPCR and single-step mode. The PA supplies the block offset.
     std::uint64_t pac_profile;
     std::uint64_t page_mode;
     bool operator==(const PhysicalIRKey&) const = default;

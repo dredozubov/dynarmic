@@ -590,7 +590,7 @@ private:
     IR::Block TranslateBlock(IR::LocationDescriptor location, A64::MemoryReadCodeFuncType get_code,
                              A64::TranslationOptions topts) {
         const A64::LocationDescriptor descriptor{location};
-        A64::PhysicalIRKey key{0, location.Value(), 0, 0};
+        A64::PhysicalIRKey key{0, descriptor.SetPC(0).UniqueHash(), 0, 0};
         std::array<u8, 4096> page;
         // These two options can read outside the frontend's block extent.
         const bool eligible = conf.system && conf.physical_ir_cache && conf.physical_ir_page &&
