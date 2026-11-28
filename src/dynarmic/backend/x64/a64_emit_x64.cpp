@@ -303,6 +303,8 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool trained_memo
         nzcv_pinned = p->cvt32();
     }
     A64EmitContext ctx{conf, reg_alloc, block};
+    trained_memory = trained_memory && !ctx.IsSingleStep() && !conf.very_verbose_debugging_output &&
+                     conf.system && !conf.system->tlb && !conf.page_table && !conf.fastmem_pointer;
     ctx.checked_memory = !checked_blocks.empty() && checked_blocks.count(block.Location().Value());
     code.SetCallFlag(&ctx.has_host_call);
     SCOPE_EXIT {
