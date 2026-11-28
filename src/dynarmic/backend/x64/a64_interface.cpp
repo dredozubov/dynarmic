@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <array>
+#include <cinttypes>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -234,6 +235,7 @@ public:
     }
 
     ~Impl() {
+        if (profile_replay) ReportReplayProfile();
         if (native_replays) conf.physical_ir_cache->NativeReplays(native_replays);
     }
 
@@ -595,6 +597,29 @@ private:
         A64EmitX64::BlockDescriptor block{};
     };
 
+    struct ReplayProfile {
+        u64 misses = 0;
+        u64 admissions = 0, replacements = 0, capacity_drops = 0;
+        u64 failed_fetches = 0, changed_keys = 0, changed_bytes = 0;
+        u64 soft_flushes = 0, hard_flushes = 0;
+        size_t peak = 0;
+    };
+
+    void ReportReplayProfile() const {
+        timespec now{};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        std::fprintf(stderr,
+                     "a64engine-replay cpu=%zu mono_ns=%" PRIu64 " live_misses=%" PRIu64
+                     " replays=%" PRIu64 " admissions=%" PRIu64 " replacements=%" PRIu64
+                     " cap_drops=%" PRIu64 " failed_fetches=%" PRIu64 " changed_keys=%" PRIu64
+                     " changed_bytes=%" PRIu64 " soft_flushes=%" PRIu64 " hard_flushes=%" PRIu64
+                     " entries=%zu peak=%zu\n",
+                     conf.processor_id, u64(now.tv_sec) * u64{1000000000} + u64(now.tv_nsec),
+                     profile.misses, native_replays, profile.admissions, profile.replacements,
+                     profile.capacity_drops, profile.failed_fetches, profile.changed_keys,
+                     profile.changed_bytes, profile.soft_flushes, profile.hard_flushes, native_blocks.size(), profile.peak);
+    }
+
     CodePtr TryNativeBlock(IR::LocationDescriptor location) {
         const auto it = native_blocks.find(location.Value());
         if (it == native_blocks.end()) return nullptr;
@@ -602,9 +627,18 @@ private:
         const auto desc = A64::LocationDescriptor(location);
         PhysicalIRKey key{0, desc.SetPC(0).UniqueHash(), 0, 0};
         std::array<u8, max_native_bytes> bytes;
-        if (!conf.physical_ir_fetch(conf.callbacks, desc.PC(), key, bytes.data(), entry.instructions.size()) ||
-            key != entry.key || !std::equal(entry.instructions.begin(), entry.instructions.end(), bytes.begin()))
+        if (!conf.physical_ir_fetch(conf.callbacks, desc.PC(), key, bytes.data(), entry.instructions.size())) {
+            if (profile_replay) ++profile.failed_fetches;
             return nullptr;
+        }
+        if (key != entry.key) {
+            if (profile_replay) ++profile.changed_keys;
+            return nullptr;
+        }
+        if (!std::equal(entry.instructions.begin(), entry.instructions.end(), bytes.begin())) {
+            if (profile_replay) ++profile.changed_bytes;
+            return nullptr;
+        }
         emitter.RestoreSystemBlock(location, entry.block, entry.instructions.size());
         ++native_replays;
         return entry.block.entrypoint;
@@ -633,8 +667,11 @@ private:
         const auto save_native_source = [&](size_t bytes) {
             // Keep only instruction spans proven by the physical IR format.
             // Fastmem can recompile a block with a different fault strategy.
-            if (bytes > max_native_bytes || conf.fastmem_pointer || emitter.aot_successors ||
-                (native_blocks.size() >= max_native_blocks && !native_blocks.contains(location.Value()))) return;
+            if (bytes > max_native_bytes || conf.fastmem_pointer || emitter.aot_successors) return;
+            if (native_blocks.size() >= max_native_blocks && !native_blocks.contains(location.Value())) {
+                if (profile_replay) ++profile.capacity_drops;
+                return;
+            }
             native.key = key;
             native.instructions.assign(page.begin(), page.begin() + bytes);
         };
@@ -831,6 +868,8 @@ private:
                 auto& root = jit_state.lower_code_ttbr0[(current_location.Value() & A64::LocationDescriptor::el1_mask) != 0];
                 if (!root) root = jit_state.system->ttbr0_el1;
             }
+            // Sample only active-map misses. Share CLOCK_MONOTONIC with the host workload markers.
+            if (profile_replay && (++profile.misses & ((1u << 17) - 1)) == 0) ReportReplayProfile();
             if (!native_blocks.empty() && !emitter.aot_successors) {
                 if (const auto entry = TryNativeBlock(current_location)) return entry;
             }
@@ -910,7 +949,12 @@ private:
             const CodePtr entrypoint = emitted.entrypoint;
             if (!native.instructions.empty()) {
                 native.block = emitted;
-                native_blocks.insert_or_assign(current_location.Value(), std::move(native));
+                const bool inserted = native_blocks.insert_or_assign(current_location.Value(), std::move(native)).second;
+                if (profile_replay) {
+                    if (inserted) ++profile.admissions;
+                    else ++profile.replacements;
+                    profile.peak = std::max(profile.peak, native_blocks.size());
+                }
             }
             timespec t1;
             clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -958,8 +1002,10 @@ private:
 
             jit_state.ResetRSB();
             if (suspend) {
+                if (profile_replay) ++profile.soft_flushes;
                 emitter.SuspendSystemBlocks();
             } else if (invalidate_entire_cache) {
+                if (profile_replay) ++profile.hard_flushes;
                 // Explicit clears and slab pressure can overwrite every saved host address.
                 native_blocks.clear();
                 block_of_code.ClearCache();
@@ -1028,6 +1074,8 @@ private:
     static constexpr size_t max_native_blocks = 32768;
     tsl::robin_map<u64, NativeBlock> native_blocks;
     u64 native_replays = 0;
+    const bool profile_replay = conf.physical_ir_cache && std::getenv("X86XNU_A64_CACHE_PROFILE");
+    ReplayProfile profile;
     A64JitState jit_state;
     BlockOfCode& block_of_code;
     A64EmitX64& emitter;
