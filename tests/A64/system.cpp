@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include "A64/testenv.h"
+#include "dynarmic/backend/x64/native_replay_set.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 
 namespace {
@@ -1474,6 +1475,7 @@ TEST_CASE("A64 private native replay validates retired branch and return targets
     struct Cache final : A64::PhysicalIRCache {
         size_t lookups = 0;
         u64 replays = 0;
+        std::map<u64, std::vector<A64::NativeReuse>> observed;
         A64::IRCacheSource Lookup(const A64::PhysicalIRKey&, std::vector<u8>&) override {
             ++lookups;
             return A64::IRCacheSource::Miss;
@@ -1482,6 +1484,9 @@ TEST_CASE("A64 private native replay validates retired branch and return targets
         void Hit(A64::IRCacheSource) override {}
         void InvalidatePage(u64) override {}
         void NativeReplays(u64 hits) override { replays += hits; }
+        void ObserveNativeReuse(const A64::PhysicalIRKey& key, A64::NativeReuse reuse) override {
+            observed[key.guest_pa].push_back(reuse);
+        }
     } cache;
     struct Env final : SystemTestEnv {
         u64 pa_base = 0, pac = 0, mode = 0;
@@ -1533,9 +1538,15 @@ TEST_CASE("A64 private native replay validates retired branch and return targets
         expect(3); // Warm the direct BL and its RSB return site.
         const size_t compiled = cache.lookups;
         REQUIRE(compiled == 3);
-        jit.InvalidateSystemTranslations();
-        expect(3);
+        for (unsigned i = 0; i < 16; ++i) {
+            jit.InvalidateSystemTranslations();
+            expect(3);
+        }
         REQUIRE(cache.lookups == compiled);
+        for (u64 pc : {0, 4, 64}) {
+            const std::vector levels{A64::NativeReuse::Repeated, A64::NativeReuse::Frequent};
+            REQUIRE(cache.observed[pc] == levels);
+        }
 
         SECTION("changed bytes at a direct link target") {
             env.code_mem[16] = 0x91001000; // ADD X0,#4
@@ -1573,4 +1584,33 @@ TEST_CASE("A64 private native replay validates retired branch and return targets
         }
     }
     REQUIRE(cache.replays >= 3);
+}
+
+TEST_CASE("A64 replay admission learns late hot blocks and ages trained priors", "[a64][system][physical-ir]") {
+    using Dynarmic::A64::NativeReuse;
+    using Set = Dynarmic::Backend::X64::NativeReplaySet<unsigned, 1>;
+    Set cold, warm;
+    for (unsigned tag = 0; tag < 4; ++tag) {
+        cold.insert(tag, tag, NativeReuse::Unknown);
+        warm.insert(tag, tag, tag == 0 ? NativeReuse::Frequent : NativeReuse::Unknown);
+    }
+    REQUIRE(cold.insert(4, 4, NativeReuse::Unknown) == Set::Change::Evict);
+    REQUIRE(warm.insert(4, 4, NativeReuse::Unknown) == Set::Change::Evict);
+    CHECK_FALSE(cold.find(0));
+    REQUIRE(warm.find(0));
+    for (unsigned tag = 5; tag < 40; ++tag) {
+        // A code block first compiled after the set filled can establish
+        // its own reuse without any historical score.
+        REQUIRE(cold.find(4));
+        cold.find(4)->confirm();
+        cold.insert(tag, tag, NativeReuse::Unknown);
+        warm.insert(tag, tag, NativeReuse::Unknown);
+    }
+    CHECK(cold.size() == 4);
+    CHECK(warm.size() == 4);
+    CHECK_FALSE(warm.find(0));
+    CHECK(cold.insert(4, 50, NativeReuse::Unknown) == Set::Change::Replace);
+    CHECK(cold.find(4)->block == 50);
+    cold.clear();
+    CHECK_FALSE(cold.find(4));
 }
