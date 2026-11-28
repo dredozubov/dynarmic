@@ -16,7 +16,36 @@
 
 namespace Dynarmic::Optimization {
 
-void A64GetSetElimination(IR::Block& block) {
+// These operations execute entirely within the block and cannot leave for
+// a guest exception, emulator callback or checkpoint.
+static bool IsPureIntegerOp(const IR::Inst& inst) {
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::Add32:
+    case IR::Opcode::Add64:
+    case IR::Opcode::Sub32:
+    case IR::Opcode::Sub64:
+    case IR::Opcode::Mul32:
+    case IR::Opcode::Mul64:
+    case IR::Opcode::And32:
+    case IR::Opcode::And64:
+    case IR::Opcode::AndNot32:
+    case IR::Opcode::AndNot64:
+    case IR::Opcode::Eor32:
+    case IR::Opcode::Eor64:
+    case IR::Opcode::Or32:
+    case IR::Opcode::Or64:
+    case IR::Opcode::Not32:
+    case IR::Opcode::Not64:
+    case IR::Opcode::ZeroExtendWordToLong:
+    case IR::Opcode::SignExtendWordToLong:
+    case IR::Opcode::LeastSignificantWord:
+        return true;
+    default:
+        return inst.IsShift() || inst.IsAPseudoOperation();
+    }
+}
+
+void A64GetSetElimination(IR::Block& block, bool precise_exits) {
     using Iterator = IR::Block::iterator;
 
     enum class TrackingType {
@@ -39,6 +68,12 @@ void A64GetSetElimination(IR::Block& block) {
     std::array<RegisterInfo, 32> vec_info;
     RegisterInfo sp_info;
     RegisterInfo nzcv_info;
+    const auto forget_registers = [&] {
+        reg_info = {};
+        vec_info = {};
+        sp_info = {};
+        nzcv_info = {};
+    };
 
     const auto do_set = [&block](RegisterInfo& info, IR::Value value, Iterator set_inst, TrackingType tracking_type) {
         if (info.set_instruction_present) {
@@ -164,12 +199,15 @@ void A64GetSetElimination(IR::Block& block) {
         case IR::Opcode::A64SystemInstruction:
         case IR::Opcode::A64PAuth:
             // Authentication failure exits before any later writeback.
-            reg_info = {};
-            vec_info = {};
-            sp_info = {};
-            nzcv_info = {};
+            forget_registers();
             break;
         default: {
+            if (precise_exits && !IsPureIntegerOp(*inst)) {
+                // The next instruction can observe all completed guest writes.
+                // A later overwrite must not remove any of them.
+                forget_registers();
+                break;
+            }
             if (inst->ReadsFromCPSR() || inst->WritesToCPSR()) {
                 nzcv_info = {};
             }

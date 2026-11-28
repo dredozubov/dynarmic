@@ -673,12 +673,14 @@ private:
         };
         bool eligible = conf.system && conf.physical_ir_cache && conf.physical_ir_fetch &&
                         !conf.link_import_stubs && !conf.fuse_svc_ret && fetch(prefix);
+        const bool precise_exits = conf.system && conf.check_halt_on_memory_access;
         const u64 options = (u64(conf.optimizations) << 32) | u64(conf.dczid_el0 & 15) |
                             (u64(polyfill_options.sha256) << 4) | (u64(polyfill_options.vector_multiply_widen) << 5) |
                             (u64(topts.define_unpredictable_behaviour) << 6) | (u64(topts.hook_hint_instructions) << 7) |
                             (u64(topts.pauth) << 8) | (u64(topts.native_casp128) << 9) |
                             (u64(topts.wall_clock_cntpct) << 10) | (u64(conf.check_halt_on_memory_access) << 11) |
-                            (u64(conf.hook_data_cache_operations) << 12) | (u64(topts.system_pair64) << 13);
+                            (u64(conf.hook_data_cache_operations) << 12) | (u64(topts.system_pair64) << 13) |
+                            (u64(precise_exits) << 14);
         size_t captured = prefix;
         const auto save_native_source = [&](size_t bytes, NativeReuse reuse, bool trained) {
             // Keep only instruction spans proven by the physical IR format.
@@ -744,13 +746,13 @@ private:
         Optimization::PolyfillPass(ir_block, polyfill_options);
         Optimization::A64CallbackConfigPass(ir_block, conf);
         Optimization::NamingPass(ir_block);
-        if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
-            Optimization::A64GetSetElimination(ir_block);
-            Optimization::DeadCodeElimination(ir_block);
+        if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && (precise_exits || !conf.check_halt_on_memory_access)) {
+            Optimization::A64GetSetElimination(ir_block, precise_exits);
+            Optimization::DeadCodeElimination(ir_block, precise_exits);
         }
         if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
             Optimization::ConstantPropagation(ir_block);
-            Optimization::DeadCodeElimination(ir_block);
+            Optimization::DeadCodeElimination(ir_block, precise_exits);
         }
         if (conf.HasOptimization(OptimizationFlag::MiscIROpt)) {
             Optimization::A64MergeInterpretBlocksPass(ir_block, conf.callbacks);

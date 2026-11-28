@@ -28,6 +28,40 @@ public:
 };
 }
 
+TEST_CASE("A64 system optimized register writes retain a load fault to XZR", "[a64][system]") {
+    using namespace Dynarmic;
+    SystemTestEnv env;
+    // MOV X0,#1; ADD X0,X0,#2; LDR XZR,[X1]; MOV X0,#7; ADD X0,X0,#2; HVC
+    env.code_mem = {0xd2800020, 0x91000800, 0xf940003f, 0xd28000e0, 0x91000800, 0xd4000002};
+    env.sys.vbar_el1 = 0x4000;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    SECTION("unoptimized reference") { config.optimizations = no_optimizations; }
+    SECTION("default system optimizer") {}
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    jit.SetRegister(1, env.user_page);
+    for (bool denied : {false, true, false}) {
+        jit.SetPstate(denied ? 0x400005 : 5);
+        jit.SetPC(0);
+        jit.SetRegister(0, 0);
+        env.ticks_left = 100;
+        const auto reason = jit.Run();
+        if (denied) {
+            REQUIRE(jit.GetPC() == env.sys.vbar_el1 + 0x200);
+            REQUIRE(env.sys.far_el1 == env.user_page);
+            REQUIRE(env.sys.esr_el1 == 0x9600000f);
+            REQUIRE(env.sys.elr_el1 == 8);
+            REQUIRE(jit.GetRegister(0) == 3);
+        } else {
+            REQUIRE(Has(reason, HaltReason::Hypercall));
+            REQUIRE(jit.GetRegister(0) == 9);
+        }
+    }
+}
+
 TEST_CASE("A64 system cached indirect branches and returns respect the cycle budget", "[a64][system]") {
     using namespace Dynarmic;
     SystemTestEnv env;
