@@ -1661,6 +1661,98 @@ TEST_CASE("A64 private native replay validates retired branch and return targets
     REQUIRE(cache.replays >= 3);
 }
 
+TEST_CASE("A64 trained direct replay probes only a resident checked target", "[a64][system][physical-ir]") {
+    using namespace Dynarmic;
+    struct Cache final : A64::PhysicalIRCache {
+        std::map<u64, std::vector<u8>> records;
+        A64::IRCacheSource Lookup(const A64::PhysicalIRKey& key, std::vector<u8>& out) override {
+            const auto it = records.find(key.guest_pa);
+            if (it == records.end()) return A64::IRCacheSource::Miss;
+            out = it->second;
+            return A64::IRCacheSource::Disk;
+        }
+        A64::IRCacheSource LookupForEmission(const A64::PhysicalIRKey& key, std::vector<u8>& out,
+                                              A64::NativeReuse& prior, u64& generation) override {
+            prior = A64::NativeReuse::Frequent;
+            generation = key.guest_pa + 1;
+            return Lookup(key, out);
+        }
+        void Store(const A64::PhysicalIRKey& key, const std::vector<u8>& data) override { records[key.guest_pa] = data; }
+        void Hit(A64::IRCacheSource) override {}
+        void InvalidatePage(u64) override {}
+    } cache;
+    struct Env final : SystemTestEnv {
+        bool allow_target = true;
+        size_t target_fetches = 0;
+    } env;
+    env.code_mem.resize(1024);
+    env.code_mem[0] = 0x14000010; // B 64
+    env.code_mem[16] = 0x91000c00; // ADD X0,X0,#3; HVC
+    env.code_mem[17] = 0xd4000002;
+    A64::UserConfig conf{};
+    conf.callbacks = &env;
+    conf.system = &env.sys;
+    conf.check_halt_on_memory_access = true;
+    conf.physical_ir_cache = &cache;
+    conf.physical_ir_probe_successors = true;
+    conf.physical_ir_fetch = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out, size_t size) {
+        auto& env = *static_cast<Env*>(cb);
+        if (va == 64) {
+            ++env.target_fetches;
+            if (!env.allow_target) return false;
+        }
+        if (va >= 4096 || size > 4096 - va) return false;
+        key.guest_pa = va;
+        std::memcpy(out, reinterpret_cast<const u8*>(env.code_mem.data()) + va, size);
+        return true;
+    };
+    {
+        A64::Jit seed(conf);
+        seed.Pretranslate(0);
+        seed.Pretranslate(64);
+        REQUIRE(cache.records.size() == 2);
+    }
+    A64::Jit jit(conf);
+    env.cpu = &jit;
+    jit.Pretranslate(0);
+    jit.Pretranslate(64);
+    jit.InvalidateSystemTranslations();
+    env.target_fetches = 0;
+    u64 expected = 3;
+    SECTION("links the checked target before running the branch") {
+        jit.Pretranslate(0);
+        REQUIRE(env.target_fetches == 1);
+        jit.Pretranslate(64);
+        REQUIRE(env.target_fetches == 1);
+    }
+    SECTION("a denied probe leaves the target dormant") {
+        env.allow_target = false;
+        jit.Pretranslate(0);
+        REQUIRE(env.target_fetches == 1);
+        env.code_mem[16] = 0x91001800; // ADD X0,X0,#6
+        env.allow_target = true;
+        expected = 6;
+    }
+    SECTION("a changed target is translated on demand") {
+        env.code_mem[16] = 0x91001800;
+        jit.Pretranslate(0);
+        REQUIRE(env.target_fetches == 1);
+        expected = 6;
+    }
+    SECTION("a selective invalidation retires a prepared target") {
+        jit.Pretranslate(0);
+        REQUIRE(env.target_fetches == 1);
+        env.code_mem[16] = 0x91001800;
+        jit.InvalidateCacheRange(64, 4);
+        expected = 6;
+    }
+    jit.SetPC(0);
+    jit.SetRegister(0, 0);
+    env.ticks_left = 16;
+    REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+    REQUIRE(jit.GetRegister(0) == expected);
+}
+
 TEST_CASE("A64 replay admission learns late hot blocks and ages trained priors", "[a64][system][physical-ir]") {
     using Dynarmic::A64::NativeReuse;
     using Set = Dynarmic::Backend::X64::NativeReplaySet<unsigned, 1>;

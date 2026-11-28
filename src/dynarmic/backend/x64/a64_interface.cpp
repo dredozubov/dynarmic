@@ -601,6 +601,7 @@ private:
         std::vector<u8> instructions;
         A64EmitX64::BlockDescriptor block{};
         NativeReuse reuse = NativeReuse::Unknown;
+        s16 direct_offset = 0;
         u64 record_generation = 0;
         bool trained = false;
     };
@@ -634,30 +635,56 @@ private:
                      profile.changed_bytes, profile.soft_flushes, profile.hard_flushes, native_blocks.size(), profile.peak, native_blocks.capacity());
     }
 
-    CodePtr TryNativeBlock(IR::LocationDescriptor location) {
-        auto* slot = native_blocks.find(location.Value());
-        if (!slot) return nullptr;
-        auto& entry = slot->block;
+    bool RestoreNativeBlock(IR::LocationDescriptor location, const NativeBlock& entry) {
         const auto desc = A64::LocationDescriptor(location);
         PhysicalIRKey key{0, desc.SetPC(0).UniqueHash(), 0, 0};
         std::array<u8, max_native_bytes> bytes;
         if (!conf.physical_ir_fetch(conf.callbacks, desc.PC(), key, bytes.data(), entry.instructions.size())) {
             if (profile_replay) ++profile.failed_fetches;
-            return nullptr;
+            return false;
         }
         if (key != entry.key) {
             if (profile_replay) ++profile.changed_keys;
-            return nullptr;
+            return false;
         }
         if (!std::equal(entry.instructions.begin(), entry.instructions.end(), bytes.begin())) {
             if (profile_replay) ++profile.changed_bytes;
-            return nullptr;
+            return false;
         }
         emitter.RestoreSystemBlock(location, entry.block, entry.instructions.size());
+        return true;
+    }
+
+    CodePtr TryNativeBlock(IR::LocationDescriptor location) {
+        auto* slot = native_blocks.find(location.Value());
+        if (!slot || !RestoreNativeBlock(location, slot->block)) return nullptr;
+        const auto& entry = slot->block;
         slot->confirm();
         if (entry.trained) ++profile.trained_replays;
         ++native_replays;
+        // Restore at most one known direct target. Both blocks keep their own
+        // permission, PA and instruction-byte checks, target range and halt checks.
+        if (entry.direct_offset) {
+            const A64::LocationDescriptor from{location};
+            const IR::LocationDescriptor to{from.SetPC(from.PC() + entry.direct_offset)};
+            auto* next = native_blocks.find(to.Value());
+            if (next && next->block.reuse != NativeReuse::Unknown && !emitter.GetBasicBlock(to))
+                RestoreNativeBlock(to, next->block);
+        }
         return entry.block.entrypoint;
+    }
+
+    static s16 DirectReplayOffset(const IR::Block& ir, const NativeBlock& entry) {
+        if (entry.instructions.size() < sizeof(u32)) return 0;
+        u32 last;
+        std::memcpy(&last, entry.instructions.data() + entry.instructions.size() - sizeof(last), sizeof(last));
+        if ((last & 0x7c000000u) != 0x14000000u) return 0; // B and BL only.
+        const auto* link = boost::get<IR::Term::LinkBlock>(&ir.GetTerminal());
+        const A64::LocationDescriptor from{ir.Location()};
+        if (!link || from.SingleStepping()) return 0;
+        const A64::LocationDescriptor to{link->next};
+        if (from.SetPC(to.PC()) != to || ((from.PC() ^ to.PC()) >> 12)) return 0;
+        return static_cast<s16>(static_cast<int>(to.PC() & 4095) - static_cast<int>(from.PC() & 4095));
     }
 
     IR::Block TranslateBlock(IR::LocationDescriptor location, A64::MemoryReadCodeFuncType get_code,
@@ -970,12 +997,16 @@ private:
             // whether its IR and prior count came from RAM or the disk store.
             ReemissionHistory<>::Result learned{};
             if (!native.instructions.empty()) learned = reemissions.observe(native.record_generation, native.reuse);
+            if (conf.physical_ir_probe_successors && conf.HasOptimization(OptimizationFlag::BlockLinking) &&
+                learned.admission != NativeReuse::Unknown)
+                native.direct_offset = DirectReplayOffset(ir_block, native);
             const bool trained_memory = conf.system_run64 && native.record_generation &&
                                         learned.admission != NativeReuse::Unknown;
             const auto emitted = emitter.Emit(ir_block, trained_memory);
             const CodePtr entrypoint = emitted.entrypoint;
             if (!native.instructions.empty()) {
                 native.block = emitted;
+                native.reuse = learned.admission;
                 if (learned.publish != NativeReuse::Unknown) {
                     conf.physical_ir_cache->ObserveReemission(native.key, native.record_generation, learned.publish);
                     if (profile_replay) ++profile.reemission_promotions;

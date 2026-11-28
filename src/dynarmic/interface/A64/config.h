@@ -493,6 +493,9 @@ struct UserConfig {
     // Copy bytes from the current PC under the VM memory lock after checking execute access.
     // The callback fills guest_pa, PAC and page mode; the JIT supplies location.
     bool (*physical_ir_fetch)(UserCallbacks*, VAddr, PhysicalIRKey&, std::uint8_t*, size_t bytes) = nullptr;
+    // The fetch callback can also probe a direct successor without raising a
+    // guest exception or consuming device state when the probe fails.
+    bool physical_ir_probe_successors = false;
     // x64 system memory. Transfer the two elements of a 64-bit GPR LDP/STP
     // under one RAM lock, preserving element fault order and partial stores.
     void (*system_pair64)(UserCallbacks*, VAddr, Vector&, bool write) = nullptr;
