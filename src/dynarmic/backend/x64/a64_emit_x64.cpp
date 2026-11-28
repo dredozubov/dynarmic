@@ -51,6 +51,7 @@
 #include "dynarmic/ir/cond.h"
 #include "dynarmic/ir/microinstruction.h"
 #include "dynarmic/ir/opcodes.h"
+#include "dynarmic/ir/acc_type.h"
 
 // TODO: Have ARM flags in host flags and not have them use up GPR registers unless necessary.
 // TODO: Actually implement that proper instruction selector you've always wanted to sweetheart.
@@ -219,7 +220,47 @@ void CollectSuccessors(const IR::Terminal& t, std::vector<u64>& out) {
 }
 }  // namespace
 
-A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
+namespace {
+bool OrdinaryRunAccess(const IR::Inst& inst) {
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::A64ReadMemory64: return inst.GetArg(2).GetAccType() == IR::AccType::NORMAL;
+    case IR::Opcode::A64WriteMemory64: return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL;
+    default: return false;
+    }
+}
+
+bool PureRunInstruction(IR::Opcode op) {
+    using enum IR::Opcode;
+    switch (op) {
+    case A64GetW: case A64GetX: case A64GetSP:
+    case A64SetW: case A64SetX: case A64SetSP:
+    case Add32: case Add64: case Sub32: case Sub64:
+    case And32: case And64: case Or32: case Or64:
+    case ZeroExtendWordToLong: case SignExtendWordToLong:
+    case LeastSignificantWord:
+        return true;
+    default: return false;
+    }
+}
+
+// Nothing between two marked accesses may call out, wait, fault or stop.
+// Each accepted IR block is linear and the terminal is outside this list.
+IR::Inst* EndOfMemoryRun(IR::Block::iterator first, IR::Block::iterator end) {
+    IR::Inst* last = nullptr;
+    unsigned accesses = 1;
+    for (unsigned n = 1; ++first != end && n < 20; ++n) {
+        if (OrdinaryRunAccess(*first)) {
+            last = &*first;
+            if (++accesses == 4) break;
+        } else if (!PureRunInstruction(first->GetOpcode())) {
+            break;
+        }
+    }
+    return last;
+}
+}  // namespace
+
+A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool trained_memory) {
     if (conf.very_verbose_debugging_output) {
         std::puts(IR::DumpBlock(block).c_str());
     }
@@ -262,6 +303,8 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
         nzcv_pinned = p->cvt32();
     }
     A64EmitContext ctx{conf, reg_alloc, block};
+    trained_memory = trained_memory && !ctx.IsSingleStep() && !conf.very_verbose_debugging_output &&
+                     conf.system && !conf.system->tlb && !conf.page_table && !conf.fastmem_pointer;
     ctx.checked_memory = !checked_blocks.empty() && checked_blocks.count(block.Location().Value());
     code.SetCallFlag(&ctx.has_host_call);
     SCOPE_EXIT {
@@ -284,6 +327,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
     ASSERT(block.GetCondition() == IR::Cond::AL);
 
     host_flags_hold_nzcv = false;
+    IR::Inst* last_grouped_access = nullptr;
     IR::Inst* prev_inst = nullptr;
     IR::Inst* prev_prev_inst = nullptr;
     for (auto iter = block.begin(); iter != block.end(); ++iter) {
@@ -303,8 +347,15 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) {
                               (prev_inst->GetOpcode() == IR::Opcode::IsZero32 || prev_inst->GetOpcode() == IR::Opcode::IsZero64);
         host_zf_is_check_bit = false;
 
-        // Call the relevant Emit* member function.
-        switch (inst->GetOpcode()) {
+        // The ordinary path emits exactly the original memory callback.
+        const bool run_access = trained_memory && OrdinaryRunAccess(*inst);
+        if (run_access && !last_grouped_access)
+            last_grouped_access = EndOfMemoryRun(iter, block.end());
+        if (run_access && last_grouped_access) {
+            const bool last = inst == last_grouped_access;
+            EmitSystemRun64(ctx, inst, last);
+            if (last) last_grouped_access = nullptr;
+        } else switch (inst->GetOpcode()) {
 #define OPCODE(name, type, ...)            \
     case IR::Opcode::name:                 \
         A64EmitX64::Emit##name(ctx, inst); \

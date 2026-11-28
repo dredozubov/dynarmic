@@ -966,11 +966,16 @@ private:
 
             const auto start_code = block_of_code.getCurr<const u8*>();
             // Emit may re-enter GetBlock via LookupBlock (block linking); recursive_mutex allows that.
-            const auto emitted = emitter.Emit(ir_block);
+            // The same byte-checked PA record and aging rule select the tier
+            // whether its IR and prior count came from RAM or the disk store.
+            ReemissionHistory<>::Result learned{};
+            if (!native.instructions.empty()) learned = reemissions.observe(native.record_generation, native.reuse);
+            const bool trained_memory = conf.system_run64 && native.record_generation &&
+                                        learned.admission != NativeReuse::Unknown;
+            const auto emitted = emitter.Emit(ir_block, trained_memory);
             const CodePtr entrypoint = emitted.entrypoint;
             if (!native.instructions.empty()) {
                 native.block = emitted;
-                const auto learned = reemissions.observe(native.record_generation, native.reuse);
                 if (learned.publish != NativeReuse::Unknown) {
                     conf.physical_ir_cache->ObserveReemission(native.key, native.record_generation, learned.publish);
                     if (profile_replay) ++profile.reemission_promotions;
