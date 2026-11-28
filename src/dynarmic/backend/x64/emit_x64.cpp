@@ -43,8 +43,8 @@ void EmitContext::EraseInstruction(IR::Inst* inst) {
     inst->ClearArgs();
 }
 
-EmitX64::EmitX64(BlockOfCode& code)
-        : code(code) {
+EmitX64::EmitX64(BlockOfCode& code, bool publish_block_map)
+        : code(code), lf_map(publish_block_map) {
     exception_handler.Register(code);
     // x86Sim (Speed 11): 32 B buckets, filled to at most 0.5 by default (SpringBoard: 16 MB for 210k blocks). Lookups
     // here are on the locked path only (the dispatcher uses lf_map).
@@ -62,13 +62,13 @@ EmitX64::LockFreeBlockMap::Table* EmitX64::LockFreeBlockMap::Alloc(size_t n) {
     return t;
 }
 
-EmitX64::LockFreeBlockMap::LockFreeBlockMap() {
-    table.store(Alloc(size_t{1} << 14), std::memory_order_release);
+EmitX64::LockFreeBlockMap::LockFreeBlockMap(bool enabled) {
+    if (enabled) table.store(Alloc(size_t{1} << 14), std::memory_order_release);
 }
 
 EmitX64::LockFreeBlockMap::~LockFreeBlockMap() {
     Table* t = table.load();
-    munmap(t, 16 + (t->mask + 1) * sizeof(Entry));
+    if (t) munmap(t, 16 + (t->mask + 1) * sizeof(Entry));
 }
 
 void EmitX64::LockFreeBlockMap::Insert(Table* t, u64 k, CodePtr c) {
@@ -89,6 +89,7 @@ void EmitX64::LockFreeBlockMap::Insert(Table* t, u64 k, CodePtr c) {
 void EmitX64::LockFreeBlockMap::Set(u64 k, CodePtr c) {
     if (!k) return;
     Table* t = table.load(std::memory_order_relaxed);
+    if (!t) return;
     if (!c) {
         // Removal: clear the code pointer, keep the key (probe chains of concurrent readers stay intact).
         for (size_t i = Hash(k) & t->mask;; i = (i + 1) & t->mask) {
@@ -201,6 +202,7 @@ void EmitX64::StaticSlotMap::Clear() {
 
 void EmitX64::LockFreeBlockMap::Clear() {
     Table* t = table.load(std::memory_order_relaxed);
+    if (!t) return;
     for (size_t i = 0; i <= t->mask; i++) {
         if (t->e[i].key.load(std::memory_order_relaxed)) t->e[i].code.store(nullptr, std::memory_order_release);
     }

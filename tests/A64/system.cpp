@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: 0BSD
 #include <algorithm>
+#include <cstdio>
+#include <fstream>
 #include <initializer_list>
 #include <cstring>
 #include <map>
+#include <string>
 
 #include <catch2/catch_test_macros.hpp>
 #include "A64/testenv.h"
@@ -26,6 +29,47 @@ public:
         return A64TestEnv::MemoryRead64(address);
     }
 };
+}
+
+TEST_CASE("A64 private system dispatch retires blocks without a shared lookup map", "[a64][system][dispatch]") {
+    using namespace Dynarmic;
+    const auto mapped_bytes = [] {
+        std::ifstream maps("/proc/self/maps");
+        size_t bytes = 0;
+        for (std::string line; std::getline(maps, line);) {
+            unsigned long first = 0, last = 0;
+            if (line.find("[anon:a64:lfmap]") != std::string::npos &&
+                std::sscanf(line.c_str(), "%lx-%lx", &first, &last) == 2)
+                bytes += last - first;
+        }
+        return bytes;
+    };
+    SystemTestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    const auto baseline = mapped_bytes();
+    {
+        config.shared_translations = true;
+        auto shared = A64::Jit::MakeSharedCode(config);
+        if (mapped_bytes() == baseline) SKIP("requires named JIT mappings in Linux procfs");
+        REQUIRE(mapped_bytes() > baseline);
+    }
+    config.shared_translations = false;
+    config.system = &env.sys;
+    config.check_halt_on_memory_access = true;
+    A64::Jit jit(config);
+    env.cpu = &jit;
+    env.code_mem = {0x91000400, 0xd4000002}; // ADD x0,x0,#1; HVC
+    for (u32 increment : {1u, 2u, 1u}) {
+        env.code_mem[0] = 0x91000000 | (increment << 10);
+        jit.InvalidateSystemTranslations();
+        jit.SetPC(0);
+        jit.SetRegister(0, 7);
+        env.ticks_left = 10;
+        REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+        REQUIRE(jit.GetRegister(0) == 7 + increment);
+        REQUIRE(mapped_bytes() == baseline);
+    }
 }
 
 TEST_CASE("A64 system optimized register writes retain a load fault to XZR", "[a64][system]") {

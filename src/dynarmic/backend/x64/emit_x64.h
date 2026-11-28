@@ -84,7 +84,7 @@ public:
         u32 persistable = 0; // x86Sim: no host calls, may go to the persistent cache (was a separate vector)
     };
 
-    explicit EmitX64(BlockOfCode& code);
+    explicit EmitX64(BlockOfCode& code, bool publish_block_map = true);
     virtual ~EmitX64();
 
     /// Looks up an emitted host block in the cache.
@@ -230,11 +230,12 @@ protected:
         // mapped), so a reader still probing it sees empty keys = miss.
         std::atomic<Table*> table{nullptr};
         size_t used = 0;
-        LockFreeBlockMap();
+        explicit LockFreeBlockMap(bool enabled);
         ~LockFreeBlockMap();
         static size_t Hash(u64 k) { return (k * 0x9E3779B97F4A7C15ull) >> 24; }
         CodePtr Lookup(u64 k) const {
             const Table* t = table.load(std::memory_order_acquire);
+            if (!t) return nullptr;
             for (size_t i = Hash(k) & t->mask;; i = (i + 1) & t->mask) {
                 const u64 e = t->e[i].key.load(std::memory_order_acquire);
                 if (e == k) return k ? t->e[i].code.load(std::memory_order_acquire) : nullptr;
@@ -243,7 +244,10 @@ protected:
         }
         void Set(u64 k, CodePtr c);
         void Clear();
-        size_t MemoryBytes() const { return (table.load()->mask + 1) * sizeof(Entry); }
+        size_t MemoryBytes() const {
+            const Table* t = table.load(std::memory_order_relaxed);
+            return t ? (t->mask + 1) * sizeof(Entry) : 0;
+        }
         static Table* Alloc(size_t n);
         static void Insert(Table* t, u64 k, CodePtr c);
     } lf_map;
