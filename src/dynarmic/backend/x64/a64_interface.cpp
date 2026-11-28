@@ -606,37 +606,50 @@ private:
                             (u64(topts.pauth) << 8) | (u64(topts.native_casp128) << 9) |
                             (u64(topts.wall_clock_cntpct) << 10) | (u64(conf.check_halt_on_memory_access) << 11) |
                             (u64(conf.hook_data_cache_operations) << 12);
+        size_t captured = prefix;
+        const auto read_snapshot = [&](u64 va) -> std::optional<u32> {
+            const auto distance = va - descriptor.PC();
+            if ((va & 3) || distance > captured - 4) return {};
+            u32 instruction;
+            std::memcpy(&instruction, page.data() + distance, sizeof(instruction));
+            return instruction;
+        };
+        std::optional<IR::Block> short_block;
         if (eligible) {
             const auto original = key;
             auto source = conf.physical_ir_cache->Lookup(key, physical_record);
-            const auto decode = [&](size_t size) -> std::optional<IR::Block> {
+            size_t source_bytes = 0;
+            const auto decode = [&]() -> std::optional<IR::Block> {
                 if (source == A64::IRCacheSource::Miss) return {};
-                auto block = IR::DecodePhysicalTemplate(location, std::span(page).first(size),
-                                                        physical_record, options, physical_references);
+                auto block = IR::DecodePhysicalTemplate(location, std::span(page).first(captured),
+                                                        physical_record, options, physical_references, source_bytes);
                 if (block) conf.physical_ir_cache->Hit(source);
                 return block;
             };
-            if (auto cached = decode(prefix)) return std::move(*cached);
-            // A short miss is not a guest instruction-fetch fault. Recapture the
-            // entire remaining page with a fresh execute walk before translating.
+            if (auto cached = decode()) return std::move(*cached);
             if (prefix < remaining) {
-                eligible = fetch(remaining);
-                if (eligible) {
-                    if (key != original) source = conf.physical_ir_cache->Lookup(key, physical_record);
-                    if (auto cached = decode(remaining)) return std::move(*cached);
+                // A cold short block needs only the first permission walk. Do
+                // not synthesize a fault or emit a partial block at the prefix.
+                if (source_bytes <= prefix) {
+                    auto bounded_options = topts;
+                    bounded_options.memory_read_code = read_snapshot;
+                    short_block = A64::TranslatePrefix(descriptor, read_snapshot, std::move(bounded_options), prefix / 4);
+                }
+                if (!short_block) {
+                    captured = remaining;
+                    eligible = fetch(captured);
+                    if (eligible) {
+                        if (key != original) source = conf.physical_ir_cache->Lookup(key, physical_record);
+                        if (auto cached = decode()) return std::move(*cached);
+                    }
                 }
             }
         }
-        if (eligible) {
-            get_code = [&page, remaining, start = descriptor.PC()](u64 va) -> std::optional<u32> {
-                if (va < start || (va & 3) || va - start > remaining - 4) return {};
-                u32 instruction;
-                std::memcpy(&instruction, page.data() + (va - start), sizeof(instruction));
-                return instruction;
-            };
+        if (eligible && !short_block) {
+            get_code = read_snapshot;
             topts.memory_read_code = get_code;
         }
-        IR::Block ir_block = A64::Translate(descriptor, get_code, topts);
+        IR::Block ir_block = short_block ? std::move(*short_block) : A64::Translate(descriptor, get_code, topts);
         // A64MergeInterpretBlocksPass may fetch more code through callbacks.
         // Interpret terminals do not qualify for the physical template format.
         Optimization::PolyfillPass(ir_block, polyfill_options);
@@ -660,7 +673,7 @@ private:
         Optimization::VerificationPass(ir_block);
         if (eligible) {
             const auto bytes = A64::LocationDescriptor(ir_block.EndLocation()).PC() - descriptor.PC();
-            if (bytes && bytes <= remaining) {
+            if (bytes && bytes <= captured) {
                 auto record = IR::EncodePhysicalTemplate(ir_block, std::span(page).first(bytes), options);
                 if (!record.empty()) conf.physical_ir_cache->Store(key, record);
             }

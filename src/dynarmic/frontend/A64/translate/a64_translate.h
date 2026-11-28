@@ -57,6 +57,9 @@ struct TranslationOptions {
  * @return A translated basic block in the intermediate representation.
  */
 IR::Block Translate(LocationDescriptor descriptor, MemoryReadCodeFuncType memory_read_code, TranslationOptions options);
+// Return no block when the prefix ends before an architectural block boundary.
+std::optional<IR::Block> TranslatePrefix(LocationDescriptor descriptor, MemoryReadCodeFuncType read,
+                                         TranslationOptions options, size_t max_instructions);
 
 /**
  * This function translates a single provided instruction into our intermediate representation.

@@ -321,7 +321,8 @@ std::vector<u8> EncodePhysicalTemplate(const Block& block, std::span<const u8> i
     return std::move(w.out);
 }
 
-std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::span<const u8> code, std::span<const u8> record, u64 options, std::vector<Inst*>& previous) {
+std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::span<const u8> code, std::span<const u8> record, u64 options, std::vector<Inst*>& previous, size_t& source_bytes) {
+    source_bytes = 0;
     Reader r{record};
     if (r.word<u32>() != version || r.word<u64>() != options)
         return {};
@@ -332,8 +333,12 @@ std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::sp
         ((original.PC() ^ current.PC()) & 4095) || (!can_rebase && original != current))
         return {};
     const auto length = r.word<u16>();
-    if (length == 0 || length % 4 || length > code.size() || length > r.rest.size() || !std::equal(r.rest.begin(), r.rest.begin() + length, code.begin()))
+    const auto available = std::min<size_t>(length, code.size());
+    if (length == 0 || length % 4 || length > r.rest.size() ||
+        !std::equal(r.rest.begin(), r.rest.begin() + available, code.begin()))
         return {};
+    source_bytes = length;
+    if (length > code.size()) return {};
     if (original != current && !relocatable(code.first(length)))
         return {};
     r.rest = r.rest.subspan(length);

@@ -1445,7 +1445,7 @@ TEST_CASE("A64 physical IR reuses relative links across virtual aliases and a pa
     CHECK(cache.hits[4092] == 1);
     CHECK(cache.hits[4096] == 1);
     CHECK(cache.hits[4104] == 0); // the ADR/HVC record needs its generating PC
-    CHECK(env.reads[4096] == std::vector<size_t>{128, 4096, 128});
+    CHECK(env.reads[4096] == std::vector<size_t>{128, 128});
 
     // An instruction changed beyond the short prefix must retire a long record
     // even when it came from another process and has no live invalidation tag.
