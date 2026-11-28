@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -58,9 +59,9 @@ public:
 
 // Four-way re-reference interval prediction. Tags only select candidates.
 // The owner checks the execute mapping and bytes before promoting a hit.
-template<class Block, size_t SetCount = 8192>
+template<class Block, size_t SetCount = 8192, size_t MaxSetCount = SetCount>
 class NativeReplaySet {
-    static_assert(std::has_single_bit(SetCount));
+    static_assert(std::has_single_bit(SetCount) && std::has_single_bit(MaxSetCount) && SetCount <= MaxSetCount);
     static constexpr unsigned ways = 4;
     static constexpr std::uint8_t oldest = 3;
 public:
@@ -80,7 +81,7 @@ public:
     }
 
     Change insert(std::uint64_t location, Block block, A64::NativeReuse reuse) {
-        if (sets.empty()) sets.resize(SetCount);
+        if (sets.empty()) sets.resize(set_count);
         auto& set = select(location);
         unsigned slot = 0;
         while (slot < set.used && set.tags[slot] != location) ++slot;
@@ -90,6 +91,12 @@ public:
             ++occupied;
             change = Change::Insert;
         } else if (slot == ways) {
+            if constexpr (SetCount < MaxSetCount) {
+                if (set_count < MaxSetCount && growth_due(set, location, block.record_generation, reuse)) {
+                    grow();
+                    return insert(location, std::move(block), reuse);
+                }
+            }
             auto& entries = set.entries;
             const auto max_age = std::max_element(entries.begin(), entries.end(),
                 [](const Entry& a, const Entry& b) { return a.age < b.age; })->age;
@@ -106,6 +113,12 @@ public:
             slot = set.next;
             while (entries[slot].age != oldest) slot = (slot + 1) % ways;
             set.next = (slot + 1) % ways;
+            if constexpr (SetCount < MaxSetCount) {
+                if (set_count < MaxSetCount) {
+                    set.victim.location = set.tags[slot];
+                    set.victim.generation = entries[slot].block.record_generation;
+                }
+            }
             change = Change::Evict;
         }
         set.tags[slot] = location;
@@ -119,19 +132,74 @@ public:
 
     bool empty() const { return occupied == 0; }
     size_t size() const { return occupied; }
-    void clear() { sets.clear(); occupied = 0; }
+    size_t capacity() const { return set_count * ways; }
+    void clear() {
+        // A slab rewind revokes every host code pointer and starts a new
+        // pressure window. Only the learned numeric capacity survives.
+        sets.clear();
+        occupied = 0;
+        contests = 0;
+        contested_sets = 0;
+        epoch = 1;
+    }
 private:
+    struct Victim {
+        std::uint64_t location = 0, generation = 0;
+        std::uint64_t reported_epoch = 0;
+    };
+    struct Fixed {};
     struct Set {
         std::array<std::uint64_t, ways> tags{};
         unsigned used = 0, next = 0, bypasses = 0;
         std::array<Entry, ways> entries{};
+        [[no_unique_address]] std::conditional_t<(SetCount < MaxSetCount), Victim, Fixed> victim;
     };
     Set& select(std::uint64_t location) {
-        // Fold EL and FPCR into PC bits before selecting a set.
+        // The upper product bits distribute aligned PCs and their context tags.
         const auto hash = (location ^ (location >> 32)) * UINT64_C(0x9e3779b97f4a7c15);
-        return sets[(hash ^ (hash >> 32)) & (SetCount - 1)];
+        return sets[std::rotr(hash, 48) & (set_count - 1)];
+    }
+    bool growth_due(Set& set, std::uint64_t location, std::uint64_t generation, A64::NativeReuse reuse) {
+        // A stream of new addresses, repeated contention in one set, and a
+        // remap at the same VA cannot establish a larger working set.
+        if (++contests > capacity()) {
+            ++epoch;
+            contests = 1;
+            contested_sets = 0;
+        }
+        if (generation && reuse != A64::NativeReuse::Unknown &&
+            set.victim.location == location && set.victim.generation == generation &&
+            set.victim.reported_epoch != epoch) {
+            set.victim.reported_epoch = epoch;
+            ++contested_sets;
+            return occupied >= set_count * 3 && contested_sets >= std::max<size_t>(2, set_count / 32);
+        }
+        return false;
+    }
+
+    void grow() {
+        auto old = std::move(sets);
+        set_count *= 2;
+        sets.resize(set_count);
+        for (auto& source : old) {
+            // The extra index bit can only split an old set. Preserve each
+            // resident's age and its order relative to the next victim.
+            for (unsigned i = 0; i < source.used; ++i) {
+                const unsigned slot = (source.next + i) % source.used;
+                auto& destination = select(source.tags[slot]);
+                const auto next = destination.used++;
+                destination.tags[next] = source.tags[slot];
+                destination.entries[next] = std::move(source.entries[slot]);
+            }
+        }
+        epoch = 1;
+        contests = 0;
+        contested_sets = 0;
     }
     std::vector<Set> sets;
+    size_t set_count = SetCount;
+    size_t contests = 0, contested_sets = 0;
+    std::uint64_t epoch = 1;
     size_t occupied = 0;
 };
 

@@ -1660,6 +1660,101 @@ TEST_CASE("A64 replay protects hot sets from scans and admits a new execution ph
     REQUIRE(set.find(20)->block == 44);
 }
 
+TEST_CASE("A64 native replay grows only for distinct verified eviction returns", "[a64][system][physical-ir]") {
+    using Dynarmic::A64::NativeReuse;
+    struct Saved { u64 record_generation = 0; std::shared_ptr<unsigned> payload; };
+    using Set = Dynarmic::Backend::X64::NativeReplaySet<Saved, 4, 16>;
+    Set cache;
+    // Split each old set evenly between its two possible destinations.
+    const auto addresses = [](size_t count) {
+        std::vector<std::vector<u64>> buckets(count * 2);
+        for (u64 tag = 1; ; ++tag) {
+            const auto product = (tag ^ (tag >> 32)) * UINT64_C(0x9e3779b97f4a7c15);
+            auto& bucket = buckets[std::rotr(product, 48) & (2 * count - 1)];
+            if (bucket.size() < 3) bucket.push_back(tag);
+            if (std::all_of(buckets.begin(), buckets.end(), [](const auto& b) { return b.size() == 3; })) break;
+        }
+        std::vector<std::array<u64, 5>> result(count);
+        for (size_t i = 0; i < count; ++i) {
+            for (size_t j = 0; j < 5; ++j) result[i][j] = buckets[i + (j % 2) * count][j / 2];
+        }
+        return result;
+    };
+    auto put = [&](u64 tag, u64 generation, NativeReuse score) {
+        return cache.insert(tag, {generation, std::make_shared<unsigned>(unsigned(tag))}, score);
+    };
+
+    SECTION("rehashing preserves live payloads and their replacement age; a slab reset drops all payloads") {
+        for (size_t count : {4u, 8u}) {
+            const auto tags = addresses(count);
+            REQUIRE(cache.capacity() == count * 4);
+            for (const auto& bucket : tags)
+                for (unsigned i = 0; i < 4; ++i) put(bucket[i], bucket[i], NativeReuse::Repeated);
+            // Complete one full eviction and return in the first set.
+            put(tags[0][4], tags[0][4], NativeReuse::Repeated);
+            REQUIRE_FALSE(cache.find(tags[0][0]));
+            put(tags[0][0], tags[0][0], NativeReuse::Repeated);
+            REQUIRE(cache.capacity() == count * 4);
+            // Create a second pending return. Its destination has a free way
+            // after splitting, so every current resident must survive.
+            put(tags[1][4], tags[1][4], NativeReuse::Repeated);
+            REQUIRE_FALSE(cache.find(tags[1][0]));
+            cache.find(tags[2][0])->confirm();
+            struct Before { u64 tag; std::weak_ptr<unsigned> payload; unsigned age; };
+            std::vector<Before> before;
+            for (const auto& bucket : tags)
+                for (auto tag : bucket)
+                    if (auto slot = cache.find(tag)) before.push_back({tag, slot->block.payload, slot->age});
+            put(tags[1][0], tags[1][0], NativeReuse::Repeated);
+            REQUIRE(cache.capacity() == count * 8);
+            REQUIRE(cache.size() == count * 4 + 1);
+            for (const auto& saved : before) {
+                auto slot = cache.find(saved.tag);
+                REQUIRE(slot);
+                CHECK(slot->age == saved.age);
+                CHECK(slot->block.payload == saved.payload.lock());
+            }
+            cache.clear();
+            CHECK(cache.empty());
+            CHECK(cache.capacity() == count * 8);
+            for (const auto& saved : before) {
+                CHECK_FALSE(cache.find(saved.tag));
+                CHECK(saved.payload.expired());
+            }
+        }
+        // Further verified churn cannot exceed the hard limit.
+        for (unsigned pass = 0; pass < 4; ++pass)
+            for (const auto& bucket : addresses(16))
+                for (auto tag : bucket) put(tag, tag, NativeReuse::Frequent);
+        CHECK(cache.capacity() == 64);
+        CHECK(cache.size() <= 64);
+    }
+
+    SECTION("streams, changed generations, and one contested set do not grow") {
+        const auto tags = addresses(4);
+        for (unsigned pass = 0; pass < 16; ++pass) {
+            for (const auto& bucket : tags) {
+                for (auto tag : bucket) put(tag, tag, NativeReuse::Unknown);
+            }
+        }
+        CHECK(cache.capacity() == 16);
+        cache.clear();
+        u64 generation = 0;
+        for (unsigned pass = 0; pass < 16; ++pass) {
+            for (const auto& bucket : tags) {
+                for (auto tag : bucket) put(tag, ++generation, NativeReuse::Frequent);
+            }
+        }
+        CHECK(cache.capacity() == 16);
+        cache.clear();
+        for (const auto& bucket : tags)
+            for (unsigned i = 0; i < 4; ++i) put(bucket[i], bucket[i], NativeReuse::Repeated);
+        for (unsigned pass = 0; pass < 20; ++pass)
+            for (auto tag : tags[0]) put(tag, tag, NativeReuse::Frequent);
+        CHECK(cache.capacity() == 16);
+    }
+}
+
 TEST_CASE("A64 re-emission evidence decays for current and trained keys", "[a64][system][physical-ir]") {
     using Dynarmic::A64::NativeReuse;
     using History = Dynarmic::Backend::X64::ReemissionHistory<16, 3>;

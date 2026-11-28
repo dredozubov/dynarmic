@@ -604,7 +604,7 @@ private:
         u64 record_generation = 0;
         bool trained = false;
     };
-    using ReplaySet = NativeReplaySet<NativeBlock>;
+    using ReplaySet = NativeReplaySet<NativeBlock, 8192, 32768>;
 
     struct ReplayProfile {
         u64 misses = 0;
@@ -626,12 +626,12 @@ private:
                      " bypasses=%" PRIu64 " reemission_promotions=%" PRIu64
                      " failed_fetches=%" PRIu64 " changed_keys=%" PRIu64
                      " changed_bytes=%" PRIu64 " soft_flushes=%" PRIu64 " hard_flushes=%" PRIu64
-                     " entries=%zu peak=%zu\n",
+                     " entries=%zu peak=%zu capacity=%zu\n",
                      conf.processor_id, u64(now.tv_sec) * u64{1000000000} + u64(now.tv_nsec),
                      profile.misses, native_replays, profile.admissions, profile.replacements,
                      profile.evictions, profile.trained_admissions, profile.trained_replays,
                      profile.bypasses, profile.reemission_promotions, profile.failed_fetches, profile.changed_keys,
-                     profile.changed_bytes, profile.soft_flushes, profile.hard_flushes, native_blocks.size(), profile.peak);
+                     profile.changed_bytes, profile.soft_flushes, profile.hard_flushes, native_blocks.size(), profile.peak, native_blocks.capacity());
     }
 
     CodePtr TryNativeBlock(IR::LocationDescriptor location) {
