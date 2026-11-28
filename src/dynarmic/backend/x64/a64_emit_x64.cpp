@@ -360,6 +360,16 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool trained_memo
             const bool last = !last_grouped_access || inst == last_grouped_access;
             EmitSystemRun64(ctx, inst, last);
             if (last) last_grouped_access = nullptr;
+        } else if (trained_memory && conf.system_trained_read32 && inst->GetOpcode() == IR::Opcode::A64ReadMemory32 &&
+                   inst->GetArg(2).GetAccType() == IR::AccType::NORMAL) {
+            // A standalone word load is a boundary for any retained RAM run.
+            auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+            ctx.reg_alloc.HostCall(inst, {}, args[1]);
+            EmitPinnedStore();
+            code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
+            code.CallFunction(conf.system_trained_read32);
+            EmitPinnedLoad();
+            EmitCheckMemoryAbort(ctx, inst);
         } else switch (inst->GetOpcode()) {
 #define OPCODE(name, type, ...)            \
     case IR::Opcode::name:                 \
