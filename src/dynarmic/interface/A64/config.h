@@ -172,6 +172,8 @@ struct SystemRegisters {
     std::uint64_t par_el1 = 0;
     std::uint64_t ttbr0_el1 = 0, ttbr1_el1 = 0, tcr_el1 = 0;
     std::uint64_t sctlr_el1 = 0, mair_el1 = 0, mpidr_el1 = 0;
+    std::uint64_t aprr_el0 = 0;
+    std::optional<std::uint64_t> ic_physical_line;
     std::uint32_t cntkctl_el1 = 0;
     std::uint32_t contextidr_el1 = 0;
     std::uint32_t csselr_el1 = 0;
@@ -473,6 +475,12 @@ struct UserConfig {
     /// On x64, IC IALLUIS completes local code invalidation and stops with
     /// InnerShareableIC before the next instruction. The owner must retire
     /// peers' instruction translations before resuming the issuer.
+    // A system embedder can resolve IC IVAU through its data walker. Return a
+    // guest ESR on failure. On success the owner receives the aligned physical
+    // line and an InnerShareableIC halt, even in a single-vCPU machine.
+    std::uint32_t (*resolve_ic)(UserCallbacks*, VAddr, std::uint64_t*) = nullptr;
+    // Apple EL0 JIT permissions. Invoked only when the effective slot changes.
+    void (*aprr_changed)(UserCallbacks*) = nullptr;
     bool hook_ic_ialluis = false;
 
     /// Optional observer of accepted x64 system-mode TLBI ...IS instructions.

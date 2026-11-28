@@ -106,7 +106,8 @@ A64EmitX64::FastDispatchStorage::~FastDispatchStorage() {
 }
 
 A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_interface)
-        : EmitX64(code), conf(conf), jit_interface{jit_interface} {
+        : EmitX64(code), conf(conf), jit_interface{jit_interface},
+          block_ranges(conf.resolve_ic ? 2 + (conf.ctr_el0 & 15) : 12) {
     atomic_patch_sites = conf.shared_translations;
     GenMemory128Accessors();
     GenFastmemFallbacks();

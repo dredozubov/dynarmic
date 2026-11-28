@@ -275,6 +275,19 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
         const bool ialluis = instruction == 0xd508711f;
         if (by_va || instruction == 0xd508751f || ialluis) {
             if (!privileged && !(by_va && (system->sctlr_el1 & (1u << 26)))) return undefined();
+            system->ic_physical_line.reset();
+            if (by_va && config.resolve_ic) {
+                u64 pa;
+                if (const auto esr = config.resolve_ic(config.callbacks, source, &pa)) {
+                    system->far_el1 = source;
+                    TakeSynchronousException(instruction_pc, esr | (1u << 8)); // CM
+                } else {
+                    const u64 bytes = u64{4} << (config.ctr_el0 & 15);
+                    system->ic_physical_line = pa & ~(bytes - 1);
+                    Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::InnerShareableIC));
+                }
+                return;
+            }
             InvalidateSystemCode();
             if (ialluis && config.hook_ic_ialluis)
                 Atomic::Or(&halt_reason, static_cast<u32>(HaltReason::InnerShareableIC));
@@ -304,6 +317,19 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
             value = op2 == 0 ? config.cntfrq_el0 : config.callbacks->GetCNTPCT();
         }
         if (read && rt != 31) reg[rt] = value;
+        return;
+    }
+    if (encoding == Encoding(3, 6, 15, 1, 5) && config.aprr_changed) {
+        const u64 old = system->aprr_el0;
+        if (read) {
+            if (rt != 31) reg[rt] = old;
+        } else {
+            // Only the unguarded JIT permission field is writable at EL0.
+            constexpr u64 mask = u64{3} << 20;
+            system->aprr_el0 = privileged ? source : ((old & ~mask) | (source & mask));
+            if (((old ^ system->aprr_el0) & (u64{15} << 20)) != 0)
+                config.aprr_changed(config.callbacks);
+        }
         return;
     }
     const bool user_access = (encoding == Encoding(3, 3, 4, 2, 1) && (system->sctlr_el1 & (1u << 9))) ||

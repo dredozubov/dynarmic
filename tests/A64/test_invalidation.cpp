@@ -11,6 +11,20 @@
 
 using namespace Dynarmic;
 
+TEST_CASE("IC line retirement covers crossing blocks and retains adjacent code", "[a64][icache]") {
+    using Range = boost::icl::discrete_interval<u64>;
+    using Ranges = boost::icl::interval_set<u64>;
+    Backend::BlockRangeInformation<u64> index{6};
+    for (const u64 start : {0x1010, 0x103c, 0x1048, 0x1080}) {
+        index.AddRange(Range::closed(start, start + 7), IR::LocationDescriptor{start});
+    }
+    auto retired = index.InvalidateRanges(Ranges{Range::closed(0x1040, 0x107f)});
+    REQUIRE(retired.size() == 2);
+    REQUIRE(retired.count(IR::LocationDescriptor{0x103c}) == 1);
+    REQUIRE(retired.count(IR::LocationDescriptor{0x1048}) == 1);
+    REQUIRE(index.InvalidateRanges(Ranges{Range::closed(0x1080, 0x10bf)}).count(IR::LocationDescriptor{0x1080}) == 1);
+}
+
 TEST_CASE("wide lower shootdowns preserve kernel blocks and find newly compiled user blocks", "[a64][tlbi]") {
     using Range = boost::icl::discrete_interval<u64>;
     using Ranges = boost::icl::interval_set<u64>;

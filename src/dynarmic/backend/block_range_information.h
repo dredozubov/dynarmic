@@ -20,6 +20,9 @@ namespace Dynarmic::Backend {
 template<typename ProgramCounterType>
 class BlockRangeInformation {
 public:
+    // Coarse indexing bounds metadata for user-mode translation caches.
+    // System-mode IC IVAU needs one bucket per guest instruction cache line.
+    explicit BlockRangeInformation(unsigned shift = 12) : shift(shift) {}
     void AddRange(boost::icl::discrete_interval<ProgramCounterType> range, IR::LocationDescriptor location);
     void ClearCache();
     tsl::robin_set<IR::LocationDescriptor> InvalidateRanges(const boost::icl::interval_set<ProgramCounterType>& ranges);
@@ -31,8 +34,8 @@ public:
     }
 
 private:
-    static constexpr ProgramCounterType kPageShift = 12;
-    static constexpr ProgramCounterType PageOf(ProgramCounterType addr) { return addr >> kPageShift; }
+    const unsigned shift;
+    ProgramCounterType PageOf(ProgramCounterType addr) const { return addr >> shift; }
 
     // Lower bound on indexed pages. A narrow erase may leave the bound below
     // the first live page. The next wide scan tightens it as it visits survivors.

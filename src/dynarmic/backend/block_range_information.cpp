@@ -64,9 +64,9 @@ tsl::robin_set<IR::LocationDescriptor> BlockRangeInformation<ProgramCounterType>
         next_lowest = std::numeric_limits<ProgramCounterType>::max();
         for (auto it = page_blocks.begin(); it != page_blocks.end(); ++it) {
             const ProgramCounterType page = it->first;
-            const ProgramCounterType lo = page << kPageShift;
+            const ProgramCounterType lo = page << shift;
             // last byte of page; avoid overflow on the final page index
-            const ProgramCounterType hi = lo + (static_cast<ProgramCounterType>(1) << kPageShift) - 1;
+            const ProgramCounterType hi = lo + (static_cast<ProgramCounterType>(1) << shift) - 1;
             const auto page_iv = boost::icl::discrete_interval<ProgramCounterType>::closed(lo, hi);
             if (boost::icl::intersects(ranges, page_iv)) {
                 erase_pages.push_back(page);
