@@ -679,7 +679,8 @@ private:
         u32 last;
         std::memcpy(&last, entry.instructions.data() + entry.instructions.size() - sizeof(last), sizeof(last));
         if ((last & 0x7c000000u) != 0x14000000u) return 0; // B and BL only.
-        const auto* link = boost::get<IR::Term::LinkBlock>(&ir.GetTerminal());
+        const auto terminal = ir.GetTerminal();
+        const auto* link = boost::get<IR::Term::LinkBlock>(&terminal);
         const A64::LocationDescriptor from{ir.Location()};
         if (!link || from.SingleStepping()) return 0;
         const A64::LocationDescriptor to{link->next};
