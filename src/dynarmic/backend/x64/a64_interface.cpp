@@ -604,10 +604,9 @@ private:
                             (u64(topts.wall_clock_cntpct) << 10) | (u64(conf.check_halt_on_memory_access) << 11) |
                             (u64(conf.hook_data_cache_operations) << 12);
         if (eligible) {
-            std::vector<u8> record;
-            const auto source = conf.physical_ir_cache->Lookup(key, record);
+            const auto source = conf.physical_ir_cache->Lookup(key, physical_record);
             if (source != A64::IRCacheSource::Miss) {
-                if (auto cached = IR::DecodePhysicalTemplate(location, std::span(page).subspan(offset), record, options)) {
+                if (auto cached = IR::DecodePhysicalTemplate(location, std::span(page).subspan(offset), physical_record, options, physical_references)) {
                     conf.physical_ir_cache->Hit(source);
                     return std::move(*cached);
                 }
@@ -943,6 +942,9 @@ private:
 
     std::shared_ptr<SharedCode> shared;
     const UserConfig& conf;
+    // One executing owner per Jit. Decoding never keeps references into these buffers.
+    std::vector<u8> physical_record;
+    std::vector<IR::Inst*> physical_references;
     A64JitState jit_state;
     BlockOfCode& block_of_code;
     A64EmitX64& emitter;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <unordered_map>
@@ -14,7 +15,7 @@
 
 namespace Dynarmic::IR {
 namespace {
-constexpr u32 version = 2;
+constexpr u32 version = 3;
 constexpr size_t max_ops = 8192;
 enum class Arg : u8 { Ref,
                       Empty,
@@ -58,8 +59,12 @@ struct Reader {
             return {};
         }
         T result{};
-        for (size_t i = 0; i < sizeof(T); ++i)
-            result |= T(rest[i]) << (i * 8);
+        if constexpr (std::endian::native == std::endian::little) {
+            std::memcpy(&result, rest.data(), sizeof(result));
+        } else {
+            for (size_t i = 0; i < sizeof(T); ++i)
+                result |= T(rest[i]) << (i * 8);
+        }
         rest = rest.subspan(sizeof(T));
         return result;
     }
@@ -290,6 +295,7 @@ std::vector<u8> EncodePhysicalTemplate(const Block& block, std::span<const u8> i
     if (block.HasConditionFailedLocation() || block.GetCondition() != Cond::AL || instructions.empty() || instructions.size() > 4096 || instructions.size() % 4 || block.CycleCount() != instructions.size() / 4 || block.size() > max_ops)
         return {};
     Writer w;
+    w.out.reserve(instructions.size() + block.size() * 12 + 64);
     w.word(version);
     w.word(options);
     w.word(block.Location().Value());
@@ -302,9 +308,10 @@ std::vector<u8> EncodePhysicalTemplate(const Block& block, std::span<const u8> i
     std::unordered_map<const Inst*, u16> indices;
     indices.reserve(block.size());
     for (const auto& op : block) {
-        if (!allowed(op.GetOpcode()))
+        if (!allowed(op.GetOpcode()) || op.GetName() > std::numeric_limits<u16>::max())
             return {};
         w.word(u16(op.GetOpcode()));
+        w.word(u16(op.GetName()));
         for (size_t i = 0; i < op.NumArgs(); ++i) {
             if (!encode_arg(w, op.GetArg(i), indices))
                 return {};
@@ -314,7 +321,7 @@ std::vector<u8> EncodePhysicalTemplate(const Block& block, std::span<const u8> i
     return std::move(w.out);
 }
 
-std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::span<const u8> code, std::span<const u8> record, u64 options) {
+std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::span<const u8> code, std::span<const u8> record, u64 options, std::vector<Inst*>& previous) {
     Reader r{record};
     if (r.word<u32>() != version || r.word<u64>() != options)
         return {};
@@ -331,7 +338,7 @@ std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::sp
         return {};
     r.rest = r.rest.subspan(length);
     const auto count = r.word<u16>();
-    if (count > max_ops || size_t(count) * 2 > r.rest.size())
+    if (count > max_ops || size_t(count) * 4 > r.rest.size())
         return {};
     auto terminal = decode_end(r, current.PC() - original.PC());
     if (!r.ok || !terminal)
@@ -340,10 +347,11 @@ std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::sp
     block.SetTerminal(std::move(*terminal));
     block.CycleCount() = length / 4;
     block.SetEndLocation(A64::LocationDescriptor(location).AdvancePC(length));
-    std::vector<Inst*> previous;
+    previous.clear();
     previous.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         const auto op = Opcode(r.word<u16>());
+        const auto name = r.word<u16>();
         if (!r.ok || !allowed(op))
             return {};
         std::array<Value, max_arg_count> args{};
@@ -375,7 +383,7 @@ std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::sp
         default:
             return {};
         }
-        block.back().SetName(unsigned(i + 1));
+        block.back().SetName(name);
         previous.push_back(&block.back());
     }
     if (!r.rest.empty())
