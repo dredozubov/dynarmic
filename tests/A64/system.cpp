@@ -1417,6 +1417,7 @@ TEST_CASE("A64 physical IR reuses relative links across virtual aliases and a pa
     A64::UserConfig config{};
     config.system = &env.sys;
     config.callbacks = &env;
+    config.check_halt_on_memory_access = true;
     config.physical_ir_cache = &cache;
     config.physical_ir_page = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out) {
         auto& e = *static_cast<SystemTestEnv*>(cb);
