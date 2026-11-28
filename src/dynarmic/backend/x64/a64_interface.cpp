@@ -601,7 +601,7 @@ private:
         std::vector<u8> instructions;
         A64EmitX64::BlockDescriptor block{};
         NativeReuse reuse = NativeReuse::Unknown;
-        u8 hits = 0;
+        u64 record_generation = 0;
         bool trained = false;
     };
     using ReplaySet = NativeReplaySet<NativeBlock>;
@@ -610,6 +610,7 @@ private:
         u64 misses = 0;
         u64 admissions = 0, replacements = 0, evictions = 0;
         u64 trained_admissions = 0, trained_replays = 0;
+        u64 bypasses = 0, reemission_promotions = 0;
         u64 failed_fetches = 0, changed_keys = 0, changed_bytes = 0;
         u64 soft_flushes = 0, hard_flushes = 0;
         size_t peak = 0;
@@ -622,13 +623,14 @@ private:
                      "a64engine-replay cpu=%zu mono_ns=%" PRIu64 " live_misses=%" PRIu64
                      " replays=%" PRIu64 " admissions=%" PRIu64 " replacements=%" PRIu64
                      " evictions=%" PRIu64 " trained_admissions=%" PRIu64 " trained_replays=%" PRIu64
+                     " bypasses=%" PRIu64 " reemission_promotions=%" PRIu64
                      " failed_fetches=%" PRIu64 " changed_keys=%" PRIu64
                      " changed_bytes=%" PRIu64 " soft_flushes=%" PRIu64 " hard_flushes=%" PRIu64
                      " entries=%zu peak=%zu\n",
                      conf.processor_id, u64(now.tv_sec) * u64{1000000000} + u64(now.tv_nsec),
                      profile.misses, native_replays, profile.admissions, profile.replacements,
                      profile.evictions, profile.trained_admissions, profile.trained_replays,
-                     profile.failed_fetches, profile.changed_keys,
+                     profile.bypasses, profile.reemission_promotions, profile.failed_fetches, profile.changed_keys,
                      profile.changed_bytes, profile.soft_flushes, profile.hard_flushes, native_blocks.size(), profile.peak);
     }
 
@@ -653,13 +655,6 @@ private:
         }
         emitter.RestoreSystemBlock(location, entry.block, entry.instructions.size());
         slot->confirm();
-        if (entry.hits < 16 && entry.reuse != NativeReuse::Frequent) {
-            ++entry.hits;
-            if (entry.hits == 16 || (entry.hits == 2 && entry.reuse == NativeReuse::Unknown)) {
-                entry.reuse = entry.hits == 16 ? NativeReuse::Frequent : NativeReuse::Repeated;
-                conf.physical_ir_cache->ObserveNativeReuse(key, entry.reuse);
-            }
-        }
         if (entry.trained) ++profile.trained_replays;
         ++native_replays;
         return entry.block.entrypoint;
@@ -705,7 +700,9 @@ private:
         if (eligible) {
             const auto original = key;
             NativeReuse reuse = NativeReuse::Unknown;
-            auto source = conf.physical_ir_cache->LookupWithReuse(key, physical_record, reuse);
+            u64 generation = 0;
+            const auto lookup = [&] { return conf.physical_ir_cache->LookupForEmission(key, physical_record, reuse, generation); };
+            auto source = lookup();
             size_t source_bytes = 0;
             const auto decode = [&]() -> std::optional<IR::Block> {
                 if (source == A64::IRCacheSource::Miss) return {};
@@ -714,6 +711,7 @@ private:
                 if (block) {
                     conf.physical_ir_cache->Hit(source);
                     save_native_source(source_bytes, reuse, source == IRCacheSource::Disk && reuse != NativeReuse::Unknown);
+                    native.record_generation = generation;
                 }
                 return block;
             };
@@ -730,7 +728,7 @@ private:
                     captured = remaining;
                     eligible = fetch(captured);
                     if (eligible) {
-                        if (key != original) source = conf.physical_ir_cache->LookupWithReuse(key, physical_record, reuse);
+                        if (key != original) source = lookup();
                         if (auto cached = decode()) return std::move(*cached);
                     }
                 }
@@ -969,12 +967,19 @@ private:
             const CodePtr entrypoint = emitted.entrypoint;
             if (!native.instructions.empty()) {
                 native.block = emitted;
-                const auto reuse = native.reuse;
-                if (native.trained) ++profile.trained_admissions;
+                const auto learned = reemissions.observe(native.record_generation, native.reuse);
+                if (learned.publish != NativeReuse::Unknown) {
+                    conf.physical_ir_cache->ObserveReemission(native.key, native.record_generation, learned.publish);
+                    if (profile_replay) ++profile.reemission_promotions;
+                }
+                const bool trained = native.trained;
+                const auto reuse = learned.admission;
                 const auto change = native_blocks.insert(current_location.Value(), std::move(native), reuse);
                 if (profile_replay) {
-                    if (change == ReplaySet::Change::Replace) ++profile.replacements;
+                    if (change == ReplaySet::Change::Bypass) ++profile.bypasses;
+                    else if (change == ReplaySet::Change::Replace) ++profile.replacements;
                     else ++profile.admissions;
+                    if (trained && change != ReplaySet::Change::Bypass) ++profile.trained_admissions;
                     if (change == ReplaySet::Change::Evict) ++profile.evictions;
                     profile.peak = std::max(profile.peak, native_blocks.size());
                 }
@@ -1095,6 +1100,7 @@ private:
     std::vector<IR::Inst*> physical_references;
     static constexpr size_t max_native_bytes = 512;
     ReplaySet native_blocks;
+    ReemissionHistory<> reemissions;
     u64 native_replays = 0;
     const bool profile_replay = conf.physical_ir_cache && std::getenv("X86XNU_A64_CACHE_PROFILE");
     ReplayProfile profile;

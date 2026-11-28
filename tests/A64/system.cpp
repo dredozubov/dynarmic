@@ -1484,7 +1484,7 @@ TEST_CASE("A64 private native replay validates retired branch and return targets
         void Hit(A64::IRCacheSource) override {}
         void InvalidatePage(u64) override {}
         void NativeReplays(u64 hits) override { replays += hits; }
-        void ObserveNativeReuse(const A64::PhysicalIRKey& key, A64::NativeReuse reuse) override {
+        void ObserveReemission(const A64::PhysicalIRKey& key, u64, A64::NativeReuse reuse) override {
             observed[key.guest_pa].push_back(reuse);
         }
     } cache;
@@ -1543,10 +1543,7 @@ TEST_CASE("A64 private native replay validates retired branch and return targets
             expect(3);
         }
         REQUIRE(cache.lookups == compiled);
-        for (u64 pc : {0, 4, 64}) {
-            const std::vector levels{A64::NativeReuse::Repeated, A64::NativeReuse::Frequent};
-            REQUIRE(cache.observed[pc] == levels);
-        }
+        REQUIRE(cache.observed.empty()); // All three blocks stayed in the native replay set.
 
         SECTION("changed bytes at a direct link target") {
             env.code_mem[16] = 0x91001000; // ADD X0,#4
@@ -1613,4 +1610,98 @@ TEST_CASE("A64 replay admission learns late hot blocks and ages trained priors",
     CHECK(cold.find(4)->block == 50);
     cold.clear();
     CHECK_FALSE(cold.find(4));
+}
+
+TEST_CASE("A64 replay protects hot sets from scans and admits a new execution phase", "[a64][system][physical-ir]") {
+    using Dynarmic::A64::NativeReuse;
+    using Set = Dynarmic::Backend::X64::NativeReplaySet<unsigned, 1>;
+    Set set;
+    for (unsigned tag = 0; tag < 4; ++tag) set.insert(tag, tag, NativeReuse::Frequent);
+    for (unsigned tag = 4; tag < 20; ++tag)
+        REQUIRE(set.insert(tag, tag, NativeReuse::Unknown) == Set::Change::Bypass);
+    for (unsigned tag = 0; tag < 4; ++tag) REQUIRE(set.find(tag));
+    REQUIRE(set.insert(20, 20, NativeReuse::Unknown) == Set::Change::Evict);
+    REQUIRE(set.size() == 4);
+    REQUIRE(set.insert(20, 44, NativeReuse::Unknown) == Set::Change::Replace);
+    REQUIRE(set.find(20)->block == 44);
+}
+
+TEST_CASE("A64 re-emission evidence decays for current and trained keys", "[a64][system][physical-ir]") {
+    using Dynarmic::A64::NativeReuse;
+    using History = Dynarmic::Backend::X64::ReemissionHistory<16, 3>;
+    History history;
+    REQUIRE(history.observe(1, NativeReuse::Frequent).admission == NativeReuse::Frequent);
+    REQUIRE(history.observe(2, NativeReuse::Unknown).publish == NativeReuse::Unknown);
+    REQUIRE(history.observe(2, NativeReuse::Unknown).publish == NativeReuse::Unknown);
+    REQUIRE(history.observe(2, NativeReuse::Unknown).publish == NativeReuse::Repeated);
+    for (unsigned i = 0; i < 64; ++i) history.observe(3, NativeReuse::Unknown);
+    REQUIRE(history.observe(1, NativeReuse::Frequent).admission == NativeReuse::Unknown);
+    REQUIRE(history.observe(2, NativeReuse::Unknown).admission == NativeReuse::Unknown);
+    // A different record generation at the same slot receives no older credit.
+    REQUIRE(history.observe(19, NativeReuse::Unknown).admission == NativeReuse::Unknown);
+}
+
+TEST_CASE("A64 records only byte-checked IR emissions across native slab resets", "[a64][system][physical-ir]") {
+    using namespace Dynarmic;
+    using A64::NativeReuse;
+    struct Cache final : A64::PhysicalIRCache {
+        std::vector<u8> record;
+        std::vector<std::pair<u64, NativeReuse>> observed;
+        u64 generation = 0;
+        A64::IRCacheSource Lookup(const A64::PhysicalIRKey&, std::vector<u8>& copy) override {
+            copy = record;
+            return record.empty() ? A64::IRCacheSource::Miss : A64::IRCacheSource::Memory;
+        }
+        A64::IRCacheSource LookupForEmission(const A64::PhysicalIRKey& key, std::vector<u8>& copy,
+                                              NativeReuse& reuse, u64& id) override {
+            id = generation;
+            reuse = NativeReuse::Unknown;
+            return Lookup(key, copy);
+        }
+        void Store(const A64::PhysicalIRKey&, const std::vector<u8>& next) override {
+            ++generation;
+            record = next;
+        }
+        void ObserveReemission(const A64::PhysicalIRKey&, u64 id, NativeReuse reuse) override {
+            observed.emplace_back(id, reuse);
+        }
+        void Hit(A64::IRCacheSource) override {}
+        void InvalidatePage(u64) override {}
+    } cache;
+    SystemTestEnv env;
+    env.code_mem.resize(1024);
+    env.code_mem[0] = 0x91000400;
+    env.code_mem[1] = 0xd4000002;
+    A64::UserConfig conf{};
+    conf.callbacks = &env;
+    conf.system = &env.sys;
+    conf.physical_ir_cache = &cache;
+    conf.physical_ir_fetch = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out, size_t size) {
+        auto& e = *static_cast<SystemTestEnv*>(cb);
+        if (va >= 4096 || size > 4096 - va) return false;
+        key.guest_pa = va;
+        std::memcpy(out, reinterpret_cast<const u8*>(e.code_mem.data()) + va, size);
+        return true;
+    };
+    A64::Jit jit(conf);
+    env.cpu = &jit;
+    const auto run = [&](u64 result) {
+        jit.ClearCache();
+        jit.SetPC(0);
+        jit.SetRegister(0, 0);
+        env.ticks_left = 8;
+        REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+        REQUIRE(jit.GetRegister(0) == result);
+    };
+    run(1);
+    run(1);
+    run(1);
+    REQUIRE(cache.generation == 1);
+    env.code_mem[0] = 0x91000800; // Old IR can produce neither a hit nor a promotion.
+    run(2);
+    REQUIRE(cache.generation == 2);
+    REQUIRE(cache.observed.empty());
+    for (unsigned i = 0; i < 12; ++i) run(2);
+    const std::vector<std::pair<u64, NativeReuse>> expected{{2, NativeReuse::Repeated}, {2, NativeReuse::Frequent}};
+    REQUIRE(cache.observed == expected);
 }

@@ -13,6 +13,49 @@
 
 namespace Dynarmic::Backend::X64 {
 
+// Credits only byte-checked IR decodes that needed a new native emission.
+// Generations come from the physical store. Collisions discard evidence, and
+// the table survives native slab resets because it contains no code addresses.
+template<size_t Slots = 131072, unsigned EpochShift = 16>
+class ReemissionHistory {
+    static_assert(std::has_single_bit(Slots));
+    struct Sample {
+        std::uint64_t generation = 0;
+        std::uint32_t epoch = 0;
+        std::uint8_t count = 0, prior_credit = 0;
+        A64::NativeReuse published{};
+    };
+    std::vector<Sample> samples;
+    std::uint64_t observations = 0;
+    static A64::NativeReuse rank(unsigned count) {
+        if (count >= 12) return A64::NativeReuse::Frequent;
+        if (count >= 3) return A64::NativeReuse::Repeated;
+        return A64::NativeReuse::Unknown;
+    }
+public:
+    struct Result { A64::NativeReuse admission{}, publish{}; };
+    Result observe(std::uint64_t generation, A64::NativeReuse prior) {
+        if (!generation) return {prior, {}};
+        if (samples.empty()) samples.resize(Slots);
+        auto& sample = samples[generation & (Slots - 1)];
+        const auto epoch = static_cast<std::uint32_t>(observations++ >> EpochShift);
+        if (sample.generation != generation) {
+            const std::uint8_t credit = prior == A64::NativeReuse::Frequent ? 11 :
+                                        prior == A64::NativeReuse::Repeated ? 2 : 0;
+            sample = {generation, epoch, 0, credit, prior};
+        }
+        const unsigned shift = std::min(5u, epoch - sample.epoch);
+        sample.count >>= shift;
+        sample.prior_credit >>= shift;
+        sample.epoch = epoch;
+        if (sample.count < 31) ++sample.count;
+        Result result{rank(sample.count + sample.prior_credit), {}};
+        const auto observed = rank(sample.count);
+        if (observed > sample.published) result.publish = sample.published = observed;
+        return result;
+    }
+};
+
 // Four-way re-reference interval prediction. Tags only select candidates.
 // The owner checks the execute mapping and bytes before promoting a hit.
 template<class Block, size_t SetCount = 8192>
@@ -26,7 +69,7 @@ public:
         std::uint8_t age{};
         void confirm() { age = 0; }
     };
-    enum class Change { Insert, Replace, Evict };
+    enum class Change { Insert, Replace, Evict, Bypass };
 
     Entry* find(std::uint64_t location) {
         if (sets.empty()) return nullptr;
@@ -50,6 +93,15 @@ public:
             auto& entries = set.entries;
             const auto max_age = std::max_element(entries.begin(), entries.end(),
                 [](const Entry& a, const Entry& b) { return a.age < b.age; })->age;
+            // Protect a full set of recently used entries from a stream. Each
+            // eight bypasses age the residents, so a new phase can enter.
+            if (reuse == A64::NativeReuse::Unknown && max_age < 2) {
+                if (++set.bypasses == 8) {
+                    for (auto& entry : entries) ++entry.age;
+                    set.bypasses = 0;
+                }
+                return Change::Bypass;
+            }
             for (auto& entry : entries) entry.age += oldest - max_age;
             slot = set.next;
             while (entries[slot].age != oldest) slot = (slot + 1) % ways;
@@ -57,8 +109,8 @@ public:
             change = Change::Evict;
         }
         set.tags[slot] = location;
-        // Two confirmed replays buy one chance and sixteen buy two. A hit
-        // in this process immediately promotes either cold or warm code.
+        // First-use blocks compete for one probationary slot. Repeated
+        // native emissions and live replay hits can protect a resident.
         const std::uint8_t age = reuse == A64::NativeReuse::Frequent ? 0 :
                                  reuse == A64::NativeReuse::Repeated ? 1 : 2;
         set.entries[slot] = Entry{std::move(block), age};
@@ -71,7 +123,7 @@ public:
 private:
     struct Set {
         std::array<std::uint64_t, ways> tags{};
-        unsigned used = 0, next = 0;
+        unsigned used = 0, next = 0, bypasses = 0;
         std::array<Entry, ways> entries{};
     };
     Set& select(std::uint64_t location) {
