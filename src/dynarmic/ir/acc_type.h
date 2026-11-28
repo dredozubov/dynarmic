@@ -24,6 +24,7 @@ enum class AccType {
     DCZVA,
     AT,
     SWAP,  // TODO: Remove
+    GPR_PAIR64,  // The system callback handles both 64-bit elements of LDP/STP.
 };
 
 }  // namespace Dynarmic::IR

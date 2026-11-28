@@ -44,6 +44,11 @@ bool TranslatorVisitor::STP_LDP_gen(Imm<2> opc, bool not_postindex, bool wback, 
     const size_t dbytes = datasize / 8;
     switch (memop) {
     case IR::MemOp::STORE: {
+        if (datasize == 64 && options.system_pair64) {
+            const auto pair = ir.Pack2x64To1x128(ir.GetX(Rt), ir.GetX(Rt2));
+            ir.WriteMemory128(address, pair, IR::AccType::GPR_PAIR64);
+            break;
+        }
         const IR::U32U64 data1 = X(datasize, Rt);
         const IR::U32U64 data2 = X(datasize, Rt2);
         Mem(address, dbytes, IR::AccType::NORMAL, data1);
@@ -51,6 +56,12 @@ bool TranslatorVisitor::STP_LDP_gen(Imm<2> opc, bool not_postindex, bool wback, 
         break;
     }
     case IR::MemOp::LOAD: {
+        if (datasize == 64 && options.system_pair64) {
+            const auto pair = ir.ReadMemory128(address, IR::AccType::GPR_PAIR64);
+            X(64, Rt, ir.VectorGetElement(64, pair, 0));
+            X(64, Rt2, ir.VectorGetElement(64, pair, 1));
+            break;
+        }
         // x86Sim: high half first. On arm64 an aligned 16-byte LDP/STP is single-copy atomic (LSE2) and objc relies
         // on it (bucket_t {imp, sel}: stp writer, ldp readers in msgSend/cache_getImp). Emulated as two 8-byte
         // accesses, STP stores low then high; under x86 TSO a reader that loads high then low can never pair a new

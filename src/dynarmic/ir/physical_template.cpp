@@ -280,7 +280,7 @@ std::optional<Value> decode_arg(Reader& r, const std::vector<Inst*>& previous) {
     }
     case Arg::Access: {
         const auto v = r.word<u8>();
-        if (v <= u8(AccType::SWAP))
+        if (v <= u8(AccType::GPR_PAIR64))
             return Value(AccType(v));
         break;
     }
@@ -365,6 +365,12 @@ std::optional<Block> DecodePhysicalTemplate(LocationDescriptor location, std::sp
             auto arg = decode_arg(r, previous);
             if (!r.ok || !arg || !AreTypesCompatible(arg->GetType(), GetArgTypeOf(op, n)))
                 return {};
+            if (arg->GetType() == Type::AccType) {
+                if (!arg->IsImmediate()) return {};
+                if (arg->GetAccType() == AccType::GPR_PAIR64 &&
+                    (!(options & (u64{1} << 13)) || (op != Opcode::A64ReadMemory128 && op != Opcode::A64WriteMemory128)))
+                    return {};
+            }
             if (op == Opcode::GetNZCVFromOp && (arg->IsImmediate() || !arg->GetInst()->MayGetNZCVFromOp()))
                 return {};
             args[n] = *arg;

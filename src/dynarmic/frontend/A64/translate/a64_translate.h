@@ -47,6 +47,7 @@ struct TranslationOptions {
     bool pauth = false;
     bool system = false;
     bool native_casp128 = true;
+    bool system_pair64 = false;
 };
 
 /**

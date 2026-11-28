@@ -326,6 +326,10 @@ void A64EmitX64::EmitA64ReadMemory64(A64EmitContext& ctx, IR::Inst* inst) {
 }
 
 void A64EmitX64::EmitA64ReadMemory128(A64EmitContext& ctx, IR::Inst* inst) {
+    if (inst->GetArg(2).GetAccType() == IR::AccType::GPR_PAIR64) {
+        EmitSystemPair64(ctx, inst, false);
+        return;
+    }
     EmitMemoryRead<128, &A64::UserCallbacks::MemoryRead128>(ctx, inst);
 }
 
@@ -346,7 +350,34 @@ void A64EmitX64::EmitA64WriteMemory64(A64EmitContext& ctx, IR::Inst* inst) {
 }
 
 void A64EmitX64::EmitA64WriteMemory128(A64EmitContext& ctx, IR::Inst* inst) {
+    if (inst->GetArg(3).GetAccType() == IR::AccType::GPR_PAIR64) {
+        EmitSystemPair64(ctx, inst, true);
+        return;
+    }
     EmitMemoryWrite<128, &A64::UserCallbacks::MemoryWrite64>(ctx, inst);
+}
+
+void A64EmitX64::EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool write) {
+    ASSERT(conf.system_pair64);
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    constexpr size_t stack_space = 16 + ABI_SHADOW_SPACE;
+    ctx.reg_alloc.AllocStackSpace(stack_space);
+    if (write) {
+        const auto value = ctx.reg_alloc.UseXmm(args[2]);
+        code.movups(xword[rsp + ABI_SHADOW_SPACE], value);
+        ctx.reg_alloc.Release(value);
+    }
+    ctx.reg_alloc.HostCall(nullptr, {}, args[1]);
+    EmitPinnedStore();
+    code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
+    code.lea(code.ABI_PARAM3, ptr[rsp + ABI_SHADOW_SPACE]);
+    code.mov(code.ABI_PARAM4.cvt32(), u32(write));
+    code.CallFunction(conf.system_pair64);
+    EmitPinnedLoad();
+    if (!write) code.movups(xmm0, xword[rsp + ABI_SHADOW_SPACE]);
+    ctx.reg_alloc.ReleaseStackSpace(stack_space);
+    EmitCheckMemoryAbort(ctx, inst);
+    if (!write) ctx.reg_alloc.DefineValue(inst, xmm0);
 }
 
 void A64EmitX64::EmitA64ClearExclusive(A64EmitContext&, IR::Inst*) {

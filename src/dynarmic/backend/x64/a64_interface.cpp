@@ -678,7 +678,7 @@ private:
                             (u64(topts.define_unpredictable_behaviour) << 6) | (u64(topts.hook_hint_instructions) << 7) |
                             (u64(topts.pauth) << 8) | (u64(topts.native_casp128) << 9) |
                             (u64(topts.wall_clock_cntpct) << 10) | (u64(conf.check_halt_on_memory_access) << 11) |
-                            (u64(conf.hook_data_cache_operations) << 12);
+                            (u64(conf.hook_data_cache_operations) << 12) | (u64(topts.system_pair64) << 13);
         size_t captured = prefix;
         const auto save_native_source = [&](size_t bytes, NativeReuse reuse, bool trained) {
             // Keep only instruction spans proven by the physical IR format.
@@ -933,6 +933,7 @@ private:
             topts.pauth = conf.pauth != nullptr;
             topts.system = conf.system != nullptr;
             topts.native_casp128 = conf.fastmem_pointer.has_value() || conf.memory_compare_exchange_128 != nullptr;
+            topts.system_pair64 = conf.system && conf.system_pair64;
             topts.wall_clock_cntpct = conf.wall_clock_cntpct;
             topts.memory_read_code = get_code;
             topts.fuse_svc_ret = conf.fuse_svc_ret;
