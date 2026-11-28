@@ -68,7 +68,7 @@ public:
      * Emit host machine code for a basic block with intermediate representation `block`.
      * @note block is modified.
      */
-    BlockDescriptor Emit(IR::Block& block);
+    BlockDescriptor Emit(IR::Block& block, bool trained_memory = false);
 
     /// x86Sim: emit a hand-written x86 objc_msgSend cache probe for conf.inline_objc_*.
     BlockDescriptor EmitInlineObjCMsgSend(IR::LocationDescriptor descriptor);
@@ -280,6 +280,7 @@ protected:
 
     // Memory access helpers
     void EmitAtomicCAS(A64EmitContext& ctx, IR::Inst* inst, size_t log2);
+    void EmitSystemRun64(A64EmitContext& ctx, IR::Inst* inst, bool last);
     void EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool write);
     void EmitCheckMemoryAbort(A64EmitContext& ctx, IR::Inst* inst, Xbyak::Label* end = nullptr);
     template<std::size_t bitsize, auto callback>

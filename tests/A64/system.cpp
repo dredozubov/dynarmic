@@ -1706,3 +1706,84 @@ TEST_CASE("A64 records only byte-checked IR emissions across native slab resets"
     const std::vector<std::pair<u64, NativeReuse>> expected{{2, NativeReuse::Repeated}, {2, NativeReuse::Frequent}};
     REQUIRE(cache.observed == expected);
 }
+
+TEST_CASE("A64 trains bounded ordinary memory runs from validated physical bytes", "[a64][system][physical-ir][memory-run]") {
+    using namespace Dynarmic;
+    using A64::NativeReuse;
+    using A64::SystemRun64;
+    struct Cache final : A64::PhysicalIRCache {
+        std::vector<u8> record;
+        NativeReuse prior = NativeReuse::Unknown;
+        A64::IRCacheSource source = A64::IRCacheSource::Memory;
+        u64 generation = 0;
+        A64::IRCacheSource Lookup(const A64::PhysicalIRKey&, std::vector<u8>& copy) override {
+            copy = record;
+            return copy.empty() ? A64::IRCacheSource::Miss : source;
+        }
+        A64::IRCacheSource LookupForEmission(const A64::PhysicalIRKey& key, std::vector<u8>& copy,
+                                              NativeReuse& reuse, u64& id) override {
+            reuse = prior; id = generation;
+            return Lookup(key, copy);
+        }
+        void Store(const A64::PhysicalIRKey&, const std::vector<u8>& bytes) override {
+            record = bytes;
+            ++generation;
+        }
+        void Hit(A64::IRCacheSource) override {}
+        void InvalidatePage(u64) override {}
+    } cache;
+    struct Env final : SystemTestEnv { std::vector<SystemRun64> steps; } env;
+    env.code_mem.resize(1024);
+    const std::array<u32, 4> code{0xf9400024, 0x91000484, 0xf9000424, 0xd4000002};
+    std::copy(code.begin(), code.end(), env.code_mem.begin()); // LDR; ADD; STR; HVC
+    A64::UserConfig c{};
+    c.callbacks = &env; c.system = &env.sys; c.check_halt_on_memory_access = true;
+    c.physical_ir_cache = &cache;
+    c.physical_ir_fetch = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* bytes, size_t n) {
+        if (va >= 4096 || n > 4096 - va) return false;
+        key.guest_pa = va;
+        std::memcpy(bytes, reinterpret_cast<const u8*>(static_cast<Env*>(cb)->code_mem.data()) + va, n);
+        return true;
+    };
+    c.system_run64 = [](A64::UserCallbacks* cb, u64 address, u64 value, SystemRun64 step) -> u64 {
+        auto& e = *static_cast<Env*>(cb);
+        e.steps.push_back(step);
+        if (step == SystemRun64::Read || step == SystemRun64::LastRead) return e.MemoryRead64(address);
+        e.MemoryWrite64(address, value);
+        return 0;
+    };
+    A64::Jit jit(c);
+    env.cpu = &jit;
+    constexpr u64 data = 0x10000;
+    const auto run = [&](bool grouped) {
+        const std::vector<SystemRun64> expected = grouped ? std::vector{SystemRun64::Read, SystemRun64::LastWrite}
+                                                          : std::vector<SystemRun64>{};
+        env.steps.clear();
+        env.MemoryWrite64(data, 41);
+        jit.ClearCache(); jit.SetPC(0); jit.SetRegister(1, data);
+        env.ticks_left = 20;
+        REQUIRE(Has(jit.Run(), HaltReason::Hypercall));
+        REQUIRE(env.MemoryRead64(data + 8) == 42);
+        REQUIRE(env.steps == expected);
+    };
+    run(false); // There was no record to validate.
+    SECTION("cold evidence requires three re-emissions of the same record") {
+        run(false); run(false); run(true);
+    }
+    SECTION("repeated disk prior uses the same admission rank on its first valid re-emission") {
+        cache.prior = NativeReuse::Repeated;
+        cache.source = A64::IRCacheSource::Disk;
+        run(true);
+        // Equivalent arithmetic, different bytes. An old prior cannot train
+        // the replacement until the new record itself has been validated.
+        env.code_mem[1] = 0x11000484; // ADD W4,W4,#1 (same result for 41).
+        run(false);
+    }
+    SECTION("an architectural barrier ends the candidate run") {
+        env.code_mem[1] = 0xd5033bbf; // DMB ISH.
+        env.code_mem[2] = 0x91000484;
+        env.code_mem[3] = 0xf9000424;
+        env.code_mem[4] = 0xd4000002;
+        run(false); cache.prior = NativeReuse::Frequent; run(false);
+    }
+}

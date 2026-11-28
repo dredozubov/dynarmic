@@ -28,6 +28,8 @@ using VAddr = std::uint64_t;
 /// Diagnostic classification of an accepted inner-shareable EL1 TLBI.
 /// UpperVa identifies the supported canonical 4 KiB geometry; it does not
 /// change the full invalidation performed by the decoder.
+enum class SystemRun64 : std::uint32_t { Read, Write, LastRead, LastWrite };
+
 enum class SystemTlbiClass {
     VmAll, Asid, LowerVa, UpperVa, ReservedOperand, TtlHint,
     UnsupportedRegime, UnsupportedGranule, UnsupportedWidth, NonCanonicalVa, Other
@@ -494,6 +496,9 @@ struct UserConfig {
     // x64 system memory. Transfer the two elements of a 64-bit GPR LDP/STP
     // under one RAM lock, preserving element fault order and partial stores.
     void (*system_pair64)(UserCallbacks*, VAddr, Vector&, bool write) = nullptr;
+    // Repeated, byte-checked blocks only. A run ends before any other
+    // callback or control transfer. The owner must release on a fault.
+    std::uint64_t (*system_run64)(UserCallbacks*, VAddr, std::uint64_t value, SystemRun64) = nullptr;
 };
 
 }  // namespace A64

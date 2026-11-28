@@ -357,6 +357,22 @@ void A64EmitX64::EmitA64WriteMemory128(A64EmitContext& ctx, IR::Inst* inst) {
     EmitMemoryWrite<128, &A64::UserCallbacks::MemoryWrite64>(ctx, inst);
 }
 
+void A64EmitX64::EmitSystemRun64(A64EmitContext& ctx, IR::Inst* inst, bool last) {
+    const bool write = inst->GetOpcode() == IR::Opcode::A64WriteMemory64;
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (write) ctx.reg_alloc.HostCall(nullptr, {}, args[1], args[2]);
+    else ctx.reg_alloc.HostCall(inst, {}, args[1]);
+    const auto step = write ? (last ? A64::SystemRun64::LastWrite : A64::SystemRun64::Write)
+                            : (last ? A64::SystemRun64::LastRead : A64::SystemRun64::Read);
+    EmitPinnedStore();
+    code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
+    if (!write) code.xor_(code.ABI_PARAM3.cvt32(), code.ABI_PARAM3.cvt32());
+    code.mov(code.ABI_PARAM4.cvt32(), static_cast<u32>(step));
+    code.CallFunction(conf.system_run64);
+    EmitPinnedLoad();
+    EmitCheckMemoryAbort(ctx, inst);
+}
+
 void A64EmitX64::EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool write) {
     ASSERT(conf.system_pair64);
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
