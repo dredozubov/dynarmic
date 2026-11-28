@@ -1675,6 +1675,7 @@ TEST_CASE("A64 records only byte-checked IR emissions across native slab resets"
     A64::UserConfig conf{};
     conf.callbacks = &env;
     conf.system = &env.sys;
+    conf.check_halt_on_memory_access = true;
     conf.physical_ir_cache = &cache;
     conf.physical_ir_fetch = [](A64::UserCallbacks* cb, u64 va, A64::PhysicalIRKey& key, u8* out, size_t size) {
         auto& e = *static_cast<SystemTestEnv*>(cb);
