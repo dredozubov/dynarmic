@@ -281,7 +281,7 @@ protected:
     // Memory access helpers
     void EmitAtomicCAS(A64EmitContext& ctx, IR::Inst* inst, size_t log2);
     void EmitSystemRun64(A64EmitContext& ctx, IR::Inst* inst, bool last);
-    void EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool write);
+    void EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool write, std::optional<A64::SystemRun64> step = {});
     void EmitCheckMemoryAbort(A64EmitContext& ctx, IR::Inst* inst, Xbyak::Label* end = nullptr);
     template<std::size_t bitsize, auto callback>
     void EmitMemoryRead(A64EmitContext& ctx, IR::Inst* inst);

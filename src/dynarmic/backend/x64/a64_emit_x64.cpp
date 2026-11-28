@@ -221,10 +221,12 @@ void CollectSuccessors(const IR::Terminal& t, std::vector<u64>& out) {
 }  // namespace
 
 namespace {
-bool OrdinaryRunAccess(const IR::Inst& inst) {
+bool OrdinaryRunAccess(const IR::Inst& inst, bool pairs) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::A64ReadMemory64: return inst.GetArg(2).GetAccType() == IR::AccType::NORMAL;
     case IR::Opcode::A64WriteMemory64: return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL;
+    case IR::Opcode::A64ReadMemory128: return pairs && inst.GetArg(2).GetAccType() == IR::AccType::GPR_PAIR64;
+    case IR::Opcode::A64WriteMemory128: return pairs && inst.GetArg(3).GetAccType() == IR::AccType::GPR_PAIR64;
     default: return false;
     }
 }
@@ -237,7 +239,7 @@ bool PureRunInstruction(IR::Opcode op) {
     case Add32: case Add64: case Sub32: case Sub64:
     case And32: case And64: case Or32: case Or64:
     case ZeroExtendWordToLong: case SignExtendWordToLong:
-    case LeastSignificantWord:
+    case LeastSignificantWord: case VectorGetElement64: case Pack2x64To1x128:
         return true;
     default: return false;
     }
@@ -245,11 +247,11 @@ bool PureRunInstruction(IR::Opcode op) {
 
 // Nothing between two marked accesses may call out, wait, fault or stop.
 // Each accepted IR block is linear and the terminal is outside this list.
-IR::Inst* EndOfMemoryRun(IR::Block::iterator first, IR::Block::iterator end) {
+IR::Inst* EndOfMemoryRun(IR::Block::iterator first, IR::Block::iterator end, bool pairs) {
     IR::Inst* last = nullptr;
     unsigned accesses = 1;
     for (unsigned n = 1; ++first != end && n < 20; ++n) {
-        if (OrdinaryRunAccess(*first)) {
+        if (OrdinaryRunAccess(*first, pairs)) {
             last = &*first;
             if (++accesses == 4) break;
         } else if (!PureRunInstruction(first->GetOpcode())) {
@@ -348,9 +350,9 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool trained_memo
         host_zf_is_check_bit = false;
 
         // The ordinary path emits exactly the original memory callback.
-        const bool run_access = trained_memory && OrdinaryRunAccess(*inst);
+        const bool run_access = trained_memory && OrdinaryRunAccess(*inst, conf.system_pair_run64);
         if (run_access && !last_grouped_access)
-            last_grouped_access = EndOfMemoryRun(iter, block.end());
+            last_grouped_access = EndOfMemoryRun(iter, block.end(), conf.system_pair_run64);
         if (run_access && last_grouped_access) {
             const bool last = inst == last_grouped_access;
             EmitSystemRun64(ctx, inst, last);

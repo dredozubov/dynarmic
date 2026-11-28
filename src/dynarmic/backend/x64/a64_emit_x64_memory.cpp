@@ -359,12 +359,16 @@ void A64EmitX64::EmitA64WriteMemory128(A64EmitContext& ctx, IR::Inst* inst) {
 }
 
 void A64EmitX64::EmitSystemRun64(A64EmitContext& ctx, IR::Inst* inst, bool last) {
-    const bool write = inst->GetOpcode() == IR::Opcode::A64WriteMemory64;
+    const bool write = inst->IsMemoryWrite();
+    const auto step = write ? (last ? A64::SystemRun64::LastWrite : A64::SystemRun64::Write)
+                            : (last ? A64::SystemRun64::LastRead : A64::SystemRun64::Read);
+    if (inst->GetOpcode() == IR::Opcode::A64ReadMemory128 || inst->GetOpcode() == IR::Opcode::A64WriteMemory128) {
+        EmitSystemPair64(ctx, inst, write, step);
+        return;
+    }
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     if (write) ctx.reg_alloc.HostCall(nullptr, {}, args[1], args[2]);
     else ctx.reg_alloc.HostCall(inst, {}, args[1]);
-    const auto step = write ? (last ? A64::SystemRun64::LastWrite : A64::SystemRun64::Write)
-                            : (last ? A64::SystemRun64::LastRead : A64::SystemRun64::Read);
     EmitPinnedStore();
     code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
     if (!write) code.xor_(code.ABI_PARAM3.cvt32(), code.ABI_PARAM3.cvt32());
@@ -374,7 +378,7 @@ void A64EmitX64::EmitSystemRun64(A64EmitContext& ctx, IR::Inst* inst, bool last)
     EmitCheckMemoryAbort(ctx, inst);
 }
 
-void A64EmitX64::EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool write) {
+void A64EmitX64::EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool write, std::optional<A64::SystemRun64> step) {
     ASSERT(conf.system_pair64);
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     constexpr size_t stack_space = 16 + ABI_SHADOW_SPACE;
@@ -388,8 +392,13 @@ void A64EmitX64::EmitSystemPair64(A64EmitContext& ctx, IR::Inst* inst, bool writ
     EmitPinnedStore();
     code.mov(code.ABI_PARAM1, mcl::bit_cast<u64>(conf.callbacks));
     code.lea(code.ABI_PARAM3, ptr[rsp + ABI_SHADOW_SPACE]);
-    code.mov(code.ABI_PARAM4.cvt32(), u32(write));
-    code.CallFunction(conf.system_pair64);
+    if (step) {
+        code.mov(code.ABI_PARAM4.cvt32(), static_cast<u32>(*step));
+        code.CallFunction(conf.system_pair_run64);
+    } else {
+        code.mov(code.ABI_PARAM4.cvt32(), u32(write));
+        code.CallFunction(conf.system_pair64);
+    }
     EmitPinnedLoad();
     if (!write) code.movups(xmm0, xword[rsp + ABI_SHADOW_SPACE]);
     ctx.reg_alloc.ReleaseStackSpace(stack_space);
