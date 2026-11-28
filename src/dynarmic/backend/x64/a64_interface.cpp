@@ -975,11 +975,11 @@ private:
                 const bool trained = native.trained;
                 const auto reuse = learned.admission;
                 const auto change = native_blocks.insert(current_location.Value(), std::move(native), reuse);
+                if (trained && change != ReplaySet::Change::Bypass) ++profile.trained_admissions;
                 if (profile_replay) {
                     if (change == ReplaySet::Change::Bypass) ++profile.bypasses;
                     else if (change == ReplaySet::Change::Replace) ++profile.replacements;
                     else ++profile.admissions;
-                    if (trained && change != ReplaySet::Change::Bypass) ++profile.trained_admissions;
                     if (change == ReplaySet::Change::Evict) ++profile.evictions;
                     profile.peak = std::max(profile.peak, native_blocks.size());
                 }
