@@ -1798,6 +1798,17 @@ void EmitX64::EmitFPDoubleToFixedU64(EmitContext& ctx, IR::Inst* inst) {
     EmitFPToFixed<64, true, 64>(code, ctx, inst);
 }
 
+void EmitX64::EmitFPDoubleToFixedJS(EmitContext& ctx, IR::Inst* inst) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    ctx.reg_alloc.HostCall(inst, args[0]);
+    code.lea(code.ABI_PARAM2, code.ptr[code.r15 + code.GetJitStateInfo().offsetof_fpsr_exc]);
+    code.mov(code.ABI_PARAM3.cvt32(), ctx.FPCR().Value());
+    code.CallFunction(Common::FptrCast(
+        [](u64 input, FP::FPSR& fpsr, FP::FPCR fpcr) {
+            return FP::FPToFixedJS(input, fpcr, fpsr);
+        }));
+}
+
 void EmitX64::EmitFPHalfToFixedS16(EmitContext& ctx, IR::Inst* inst) {
     EmitFPToFixed<16, false, 16>(code, ctx, inst);
 }

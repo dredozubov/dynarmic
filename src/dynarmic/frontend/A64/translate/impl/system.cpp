@@ -113,6 +113,10 @@ bool TranslatorVisitor::ISB(Imm<4> /*CRm*/) {
     return false;
 }
 
+bool TranslatorVisitor::SB() {
+    return true;
+}
+
 bool TranslatorVisitor::SystemInstruction(u32 instruction) {
     ir.SystemInstruction(instruction);
     ir.SetTerm(IR::Term::CheckHalt{IR::Term::ReturnToDispatch{}});

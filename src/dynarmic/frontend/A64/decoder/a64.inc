@@ -76,7 +76,7 @@ INST(DSB,                    "DSB",                                       "11010
 //INST(PSSBB,                  "PSSBB",                                     "11010101000000110011010010011111")
 INST(DMB,                    "DMB",                                       "11010101000000110011MMMM10111111")
 INST(ISB,                    "ISB",                                       "11010101000000110011MMMM11011111")
-//INST(SB,                     "SB",                                        "11010101000000110011000011111111")
+INST(SB,                     "SB",                                        "11010101000000110011000011111111")
 INST(SYS,                    "SYS",                                       "1101010100001oooNNNNMMMMooottttt")
 INST(MSR_reg,                "MSR (register)",                            "110101010001poooNNNNMMMMooottttt")
 //INST(SYSL,                   "SYSL",                                      "1101010100101oooNNNNMMMMooottttt")
@@ -931,7 +931,7 @@ INST(FCVTMS_float,           "FCVTMS (scalar)",                           "z0011
 INST(FCVTMU_float,           "FCVTMU (scalar)",                           "z0011110yy110001000000nnnnnddddd")
 INST(FCVTZS_float_int,       "FCVTZS (scalar, integer)",                  "z0011110yy111000000000nnnnnddddd")
 INST(FCVTZU_float_int,       "FCVTZU (scalar, integer)",                  "z0011110yy111001000000nnnnnddddd")
-//INST(FJCVTZS,                "FJCVTZS",                                   "0001111001111110000000nnnnnddddd")
+INST(FJCVTZS,                "FJCVTZS",                                   "0001111001111110000000nnnnnddddd")
 
 // Data Processing - FP and SIMD - Floating point data processing
 INST(FMOV_float,             "FMOV (register)",                           "00011110yy100000010000nnnnnddddd")

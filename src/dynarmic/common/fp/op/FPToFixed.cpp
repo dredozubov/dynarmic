@@ -5,6 +5,7 @@
 
 #include "dynarmic/common/fp/op/FPToFixed.h"
 
+#include <climits>
 #include <fmt/format.h>
 #include <mcl/assert.hpp>
 #include <mcl/bit/bit_count.hpp>
@@ -101,5 +102,58 @@ u64 FPToFixed(size_t ibits, FPT op, size_t fbits, bool unsigned_, FPCR fpcr, Rou
 template u64 FPToFixed<u16>(size_t ibits, u16 op, size_t fbits, bool unsigned_, FPCR fpcr, RoundingMode rounding, FPSR& fpsr);
 template u64 FPToFixed<u32>(size_t ibits, u32 op, size_t fbits, bool unsigned_, FPCR fpcr, RoundingMode rounding, FPSR& fpsr);
 template u64 FPToFixed<u64>(size_t ibits, u64 op, size_t fbits, bool unsigned_, FPCR fpcr, RoundingMode rounding, FPSR& fpsr);
+
+u64 FPToFixedJS(u64 op, FPCR fpcr, FPSR& fpsr) {
+    auto [type, sign, value] = FPUnpack<u64>(op, fpcr, fpsr);
+    (void)value;
+
+    if (type == FPType::SNaN || type == FPType::QNaN || type == FPType::Infinity) {
+        FPProcessException(FPExc::InvalidOp, fpcr, fpsr);
+        return 0;
+    }
+
+    if (type == FPType::Zero) {
+        const u32 nzcv = sign ? 0u : (1u << 30);
+        return static_cast<u64>(nzcv) << 32;
+    }
+
+    const u64 exp = (op >> 52) & 0x7ffULL;
+    const u64 frac = op & 0xfffffffffffffULL;
+    const int e = (exp == 0) ? -1022 : static_cast<int>(exp) - 1023;
+    const u64 sig = (exp == 0) ? frac : ((u64{1} << 52) | frac);
+    const int shift = e - 52;
+
+    if (shift >= 32) {
+        FPProcessException(FPExc::InvalidOp, fpcr, fpsr);
+        return 0;
+    }
+
+    if (shift >= 0) {
+        const u32 mag = static_cast<u32>((sig << shift) & 0xffffffffULL);
+        const u32 res = sign ? static_cast<u32>(0u - mag) : mag;
+        FPProcessException(FPExc::InvalidOp, fpcr, fpsr);
+        return static_cast<u64>(res);
+    }
+
+    if (shift >= -52) {
+        const unsigned rshift = static_cast<unsigned>(-shift);
+        const u64 int_mag = sig >> rshift;
+        const u64 rem = sig & ((u64{1} << rshift) - 1);
+        const s64 signed_int = sign ? -static_cast<s64>(int_mag) : static_cast<s64>(int_mag);
+        const u32 res = static_cast<u32>(signed_int);
+        if (signed_int < INT32_MIN || signed_int > INT32_MAX) {
+            FPProcessException(FPExc::InvalidOp, fpcr, fpsr);
+            return static_cast<u64>(res);
+        }
+        if (rem != 0) {
+            FPProcessException(FPExc::Inexact, fpcr, fpsr);
+            return static_cast<u64>(res);
+        }
+        return (static_cast<u64>(1u << 30) << 32) | static_cast<u64>(res);
+    }
+
+    FPProcessException(FPExc::Inexact, fpcr, fpsr);
+    return 0;
+}
 
 }  // namespace Dynarmic::FP

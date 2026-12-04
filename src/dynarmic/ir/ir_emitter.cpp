@@ -2472,6 +2472,10 @@ U64 IREmitter::FPToFixedU64(const U16U32U64& a, size_t fbits, FP::RoundingMode r
     }
 }
 
+U64 IREmitter::FPDoubleToFixedJS(const U64& a) {
+    return Inst<U64>(Opcode::FPDoubleToFixedJS, a);
+}
+
 U32 IREmitter::FPSignedFixedToSingle(const U16U32U64& a, size_t fbits, FP::RoundingMode rounding) {
     ASSERT(fbits <= (a.GetType() == Type::U16 ? 16 : (a.GetType() == Type::U32 ? 32 : 64)));
 

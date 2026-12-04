@@ -355,6 +355,7 @@ bool Inst::ReadsFromAndWritesToFPSRCumulativeExceptionBits() const {
     case Opcode::FPDoubleToFixedS64:
     case Opcode::FPDoubleToFixedU32:
     case Opcode::FPDoubleToFixedU64:
+    case Opcode::FPDoubleToFixedJS:
     case Opcode::FPHalfToFixedS32:
     case Opcode::FPHalfToFixedS64:
     case Opcode::FPHalfToFixedU32:

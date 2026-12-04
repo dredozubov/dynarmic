@@ -196,4 +196,12 @@ bool TranslatorVisitor::FCVTMU_float(bool sf, Imm<2> type, Vec Vn, Reg Rd) {
     return FloaingPointConvertUnsignedInteger(*this, sf, type, Vn, Rd, FP::RoundingMode::TowardsMinusInfinity);
 }
 
+bool TranslatorVisitor::FJCVTZS(Vec Vn, Reg Rd) {
+    const IR::U64 fltval = V_scalar(64, Vn);
+    const IR::U64 packed = ir.FPDoubleToFixedJS(fltval);
+    X(32, Rd, ir.LeastSignificantWord(packed));
+    ir.SetNZCVRaw(ir.MostSignificantWord(packed).result);
+    return true;
+}
+
 }  // namespace Dynarmic::A64
