@@ -200,7 +200,10 @@ struct SystemRegisters {
     /// Valid at a TLBI halt. The VA operand selects TTBR0 under the
     /// issuer's current system_split_ttbr regime. ASID-only TLBI has no VA.
     bool tlbi_lower_va = false;
-    /// Canonical 4 KiB page VA when tlbi_lower_va is true.
+    /// Valid at a TLBI halt. The VA operand selects TTBR1 under the
+    /// issuer's current system_split_ttbr regime.
+    bool tlbi_upper_va = false;
+    /// Canonical 4 KiB page VA when tlbi_lower_va or tlbi_upper_va is true.
     std::uint64_t tlbi_va = 0;
     /// With system_precise_lower_tlbi, the embedder sets this on any lower
     /// instruction fetch from a block, contiguous, faulting or unknown mapping,
@@ -446,6 +449,20 @@ struct UserConfig {
     /// Jit is covered by lower_fetch_may_span_pages, including fetch TLB hits
     /// via their original fills. Otherwise a VA TLBI must retire all lower code.
     bool system_precise_lower_tlbi = false;
+
+    /// With system_split_ttbr, query whether any upper instruction fetch since
+    /// the last hard cache clear may have covered the canonical 4 KiB page_va.
+    bool (*upper_exec_covers_page)(UserCallbacks* cb, VAddr page_va) = nullptr;
+    /// Invoked only when all upper native code is actually discarded (hard clear).
+    void (*on_upper_code_cleared)(UserCallbacks* cb) = nullptr;
+    /// If no upper block/contiguous TLB fill in the current translation_generation
+    /// covers canonical 4 KiB page_va, invalidate only page_va from the embedder's
+    /// SystemTlb and return true; otherwise return false so the caller bumps
+    /// translation_generation.
+    bool (*invalidate_upper_tlb_page)(UserCallbacks* cb, VAddr page_va) = nullptr;
+    /// With system_split_ttbr, query whether any upper execute fetch or upper TLB
+    /// fill in the current translation_generation used a non-global (nG=1) descriptor.
+    bool (*upper_has_nonglobal)(UserCallbacks* cb) = nullptr;
 
     /// Optional private x64 system Jit checkpoint. The embedder owns this
     /// word for the Jit's lifetime. A nonzero value returns from Run at the

@@ -131,6 +131,11 @@ public:
     /// fetch provenance or a stronger pending flush take the broader path.
     bool InvalidateSystemTranslationsForLowerPage(std::uint64_t va);
 
+    /// Retire an issuer's canonical upper VA page on this private x64 owner.
+    /// Returns true if upper code is preserved via upper_exec_covers_page;
+    /// incompatible geometry or an execute-covered page fall back to full flush.
+    bool InvalidateSystemTranslationsForUpperPage(std::uint64_t va);
+
     /**
      * Invalidate the code cache at a range of addresses.
      * @param start_address The starting address of the range to invalidate.

@@ -233,24 +233,50 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
             // Invalidate across ASIDs, including global mappings.
             // ASIDE1 has no VA; entries for its ASID may be in either half.
             const unsigned t0sz = system->tcr_el1 & 63;
-            const u64 va_page = source & ((u64{1} << 44) - 1);
+            const unsigned t1sz = (system->tcr_el1 >> 16) & 63;
+            constexpr u64 page_mask = (u64{1} << 44) - 1;
+            const u64 va_page = source & page_mask;
             const bool va_operand = op2 == 1 || op2 == 5 || ((op2 == 3 || op2 == 7) && (source >> 48) == 0);
-            const bool lower_va = config.system_split_ttbr && va_operand &&
-                                  (system->sctlr_el1 & 1) && ((system->tcr_el1 >> 14) & 3) == 0 &&
-                                  ((source >> 44) & 15) == 0 && t0sz >= 16 && t0sz <= 48 &&
+            const bool mmu_split = config.system_split_ttbr && (system->sctlr_el1 & 1) && ((system->tcr_el1 >> 59) & 1) == 0;
+            const bool canonical_va = va_operand && ((source >> 44) & 15) == 0;
+            const bool lower_va = mmu_split && canonical_va &&
+                                  (va_page >> 43) == 0 && ((system->tcr_el1 >> 14) & 3) == 0 &&
+                                  t0sz >= 16 && t0sz <= 48 &&
                                   va_page < (u64{1} << (64 - t0sz - 12));
-            system->tlbi_lower_va = lower_va;
-            system->tlbi_va = lower_va ? va_page << 12 : 0;
+            const u64 upper_offset = (~va_page) & page_mask;
+            const bool upper_va = mmu_split && canonical_va &&
+                                  (va_page >> 43) != 0 && ((system->tcr_el1 >> 30) & 3) == 2 &&
+                                  t1sz >= 16 && t1sz <= 48 &&
+                                  upper_offset < (u64{1} << (64 - t1sz - 12));
+            const u64 upper_page_va = 0xff00000000000000ULL | (va_page << 12);
+            const bool lower_asid = op2 == 2 && mmu_split &&
+                                    ((system->tcr_el1 >> 14) & 3) == 0 && t0sz >= 16 && t0sz <= 48 &&
+                                    config.upper_has_nonglobal &&
+                                    !config.upper_has_nonglobal(config.callbacks);
+            system->tlbi_lower_va = lower_va || lower_asid;
+            system->tlbi_upper_va = upper_va;
+            system->tlbi_va = lower_va ? (va_page << 12) : (lower_asid ? ~u64{0} : (upper_va ? upper_page_va : 0));
             if (crm == 3 && config.observe_tlbi_is) {
                 config.observe_tlbi_is(config.callbacks, instruction_pc, instruction, source,
                                        ClassifyTlbiForTrace(op2, source, lower_va, *system, config.system_split_ttbr));
             }
-            ++system->translation_generation;
-            const bool precise = lower_va && config.system_precise_lower_tlbi &&
-                                 !system->lower_fetch_may_span_pages;
-            InvalidateSystemCode(lower_va, precise ? std::optional{system->tlbi_va} : std::nullopt);
-            if (config.system_precise_lower_tlbi && system->lower_fetch_may_span_pages)
-                tlbi_retires_lower_fetch = true;
+            const bool upper_no_exec = upper_va && config.upper_exec_covers_page &&
+                !config.upper_exec_covers_page(config.callbacks, upper_page_va);
+            const bool upper_precise_tlb = upper_no_exec && config.invalidate_upper_tlb_page &&
+                config.invalidate_upper_tlb_page(config.callbacks, upper_page_va);
+            if (!upper_precise_tlb) {
+                ++system->translation_generation;
+                if (upper_no_exec) {
+                    if (system->tlb) system->tlb->Select(system->translation_generation, pstate_control);
+                } else {
+                    const bool precise = lower_va && config.system_precise_lower_tlbi &&
+                                         !system->lower_fetch_may_span_pages;
+                    InvalidateSystemCode(lower_va || lower_asid,
+                                         precise ? std::optional{system->tlbi_va} : std::nullopt);
+                    if (config.system_precise_lower_tlbi && system->lower_fetch_may_span_pages)
+                        tlbi_retires_lower_fetch = true;
+                }
+            }
             if (config.hook_tlbi) {
                 const auto scope = crm == 3 ? HaltReason::InnerShareableTLBI : HaltReason::LocalTLBI;
                 Atomic::Or(&halt_reason, static_cast<u32>(scope));

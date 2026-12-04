@@ -50,6 +50,15 @@ struct SystemTlb {
         view.entries[(va >> 12) & (sets - 1)] = {
             page | view.context, reinterpret_cast<std::uintptr_t>(host_page) - page};
     }
+
+    void InvalidatePage(std::uint64_t va) {
+        constexpr std::uint64_t page_bits = 0x00ff'ffff'ffff'f000ULL;
+        const auto target = va & page_bits;
+        const auto idx = (va >> 12) & (sets - 1);
+        for (auto& bank : banks) {
+            if ((bank[idx].tag & page_bits) == target) bank[idx] = {};
+        }
+    }
 };
 
 } // namespace Dynarmic::A64

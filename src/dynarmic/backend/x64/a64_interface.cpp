@@ -371,6 +371,32 @@ public:
         return page ? retired == Flush::Page : retired == Flush::Lower;
     }
 
+    bool InvalidateSystemTranslationsForUpperPage(u64 va) {
+        ASSERT(jit_state.system && !is_executing);
+        auto& sys = *jit_state.system;
+        const unsigned t1sz = (sys.tcr_el1 >> 16) & 63;
+        constexpr u64 page_mask = (u64{1} << 44) - 1;
+        const bool compatible =
+            (va & 4095) == 0 && (va >> 56) == 0xff && ((va >> 55) & 1) == 1 &&
+            conf.system_split_ttbr && (sys.sctlr_el1 & 1) &&
+            ((sys.tcr_el1 >> 59) & 1) == 0 && ((sys.tcr_el1 >> 30) & 3) == 2 &&
+            t1sz >= 16 && t1sz <= 48 &&
+            (((~(va >> 12)) & page_mask) < (u64{1} << (64 - t1sz - 12)));
+        if (compatible &&
+            jit_state.system_flush_pending == A64JitState::CodeFlush::None &&
+            !invalidate_entire_cache && invalid_cache_ranges.empty() &&
+            conf.upper_exec_covers_page && !conf.upper_exec_covers_page(conf.callbacks, va)) {
+            if (conf.invalidate_upper_tlb_page && conf.invalidate_upper_tlb_page(conf.callbacks, va)) {
+                return true;
+            }
+            ++sys.translation_generation;
+            if (sys.tlb) sys.tlb->Select(sys.translation_generation, jit_state.pstate_control);
+            return true;
+        }
+        InvalidateSystemTranslations();
+        return false;
+    }
+
     void ClearCache() {
         if (conf.shared_translations) {
             // Must use emitter.ClearCache() (O(map size) clear of descriptors/FD/block_ranges), not a
@@ -1046,6 +1072,7 @@ private:
                 native_blocks.clear();
                 block_of_code.ClearCache();
                 emitter.ClearCache();
+                if (conf.on_upper_code_cleared) conf.on_upper_code_cleared(conf.callbacks);
             } else {
                 emitter.InvalidateCacheRanges(invalid_cache_ranges);
             }
@@ -1278,6 +1305,10 @@ bool Jit::InvalidateSystemTranslationsForLowerVA() {
 
 bool Jit::InvalidateSystemTranslationsForLowerPage(u64 va) {
     return impl->InvalidateSystemTranslations(true, va);
+}
+
+bool Jit::InvalidateSystemTranslationsForUpperPage(u64 va) {
+    return impl->InvalidateSystemTranslationsForUpperPage(va);
 }
 
 void Jit::InvalidateCacheRange(u64 start_address, size_t length) {
