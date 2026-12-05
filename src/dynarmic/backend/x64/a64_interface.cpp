@@ -352,7 +352,10 @@ public:
     bool InvalidateSystemTranslations(bool lower_va = false, std::optional<u64> page = {}) {
         ASSERT(jit_state.system && !is_executing);
         auto& sys = *jit_state.system;
-        ++sys.translation_generation;
+        const bool precise_tlb = lower_va && page && (*page & 4095) == 0 && *page < (u64{1} << 48) &&
+                                 ((sys.tcr_el1 >> 14) & 3) == 0 && conf.invalidate_lower_tlb_page &&
+                                 conf.invalidate_lower_tlb_page(conf.callbacks, *page);
+        if (!precise_tlb) ++sys.translation_generation;
         // Without an operand the receiver needs a 48-bit TTBR0 window to
         // cover all possible issuers. A single page can be checked directly.
         const unsigned t0sz = sys.tcr_el1 & 63;

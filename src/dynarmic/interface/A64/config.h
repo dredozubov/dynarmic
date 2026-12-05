@@ -460,6 +460,12 @@ struct UserConfig {
     /// SystemTlb and return true; otherwise return false so the caller bumps
     /// translation_generation.
     bool (*invalidate_upper_tlb_page)(UserCallbacks* cb, VAddr page_va) = nullptr;
+    /// For a VA TLBI of a lower 4 KiB page under a 4 KiB TTBR0 granule: if no
+    /// lower block mapping in the current translation_generation can cover it,
+    /// invalidate only page_va from the embedder's SystemTlb and return true;
+    /// otherwise return false so the caller bumps translation_generation.
+    /// Code retirement for the page is unchanged.
+    bool (*invalidate_lower_tlb_page)(UserCallbacks* cb, VAddr page_va) = nullptr;
     /// With system_split_ttbr, query whether any upper execute fetch or upper TLB
     /// fill in the current translation_generation used a non-global (nG=1) descriptor.
     bool (*upper_has_nonglobal)(UserCallbacks* cb) = nullptr;

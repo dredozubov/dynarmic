@@ -267,8 +267,10 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
                 !config.upper_exec_covers_page(config.callbacks, upper_page_va);
             const bool upper_precise_tlb = upper_no_exec && config.invalidate_upper_tlb_page &&
                 config.invalidate_upper_tlb_page(config.callbacks, upper_page_va);
+            const bool lower_precise_tlb = lower_va && config.invalidate_lower_tlb_page &&
+                config.invalidate_lower_tlb_page(config.callbacks, system->tlbi_va);
             if (!upper_precise_tlb) {
-                ++system->translation_generation;
+                if (!lower_precise_tlb) ++system->translation_generation;
                 if (upper_no_exec) {
                     if (system->tlb) system->tlb->Select(system->translation_generation, pstate_control);
                 } else {
