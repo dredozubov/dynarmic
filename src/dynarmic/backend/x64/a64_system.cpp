@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: 0BSD
+#include <cstring>
+
 #include "dynarmic/backend/x64/a64_jitstate.h"
 #include "dynarmic/common/atomic.h"
 #include "dynarmic/interface/A64/config.h"
@@ -289,6 +291,16 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
                 return undefined();
             const u64 bytes = 4ULL << (config.dczid_el0 & 15);
             const u64 base = source & ~(bytes - 1);
+            if (system->tlb && bytes <= 4096) {
+                // The block lies within one page: zero it through a write
+                // TLB hit, exactly where generated stores would land.
+                const auto& view = system->tlb->active[static_cast<size_t>(A64::MemoryPermission::Write)];
+                const auto& entry = view.entries[(base >> 12) & (A64::SystemTlb::sets - 1)];
+                if (entry.tag == ((base & ~u64{4095}) | view.context)) {
+                    std::memset(reinterpret_cast<u8*>(entry.addend + base), 0, bytes);
+                    return;
+                }
+            }
             for (u64 offset = 0; offset < bytes; offset += 4) {
                 config.callbacks->MemoryWrite32(base + offset, 0);
                 if (system->data_abort) {
