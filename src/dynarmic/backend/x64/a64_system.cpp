@@ -122,6 +122,7 @@ void A64JitState::SelectSystemTranslationContext() {
     // dispatch table, unlink lower code compiled under a different root/ASID.
     const auto& root = lower_code_ttbr0[(pstate_control >> 2) & 1];
     if (root && *root != system->ttbr0_el1) {
+        ++ttbr0_code_flushes;
         InvalidateSystemCode(true);
     } else if (system->tlb) {
         system->tlb->Select(system->translation_generation, pstate_control);
@@ -457,6 +458,7 @@ void A64JitState::SystemInstruction(u64 instruction_pc, u32 instruction, const A
                 ++system->translation_generation;
                 const bool lower = config.system_split_ttbr && slot == &system->ttbr0_el1;
                 if (lower && config.system_track_lower_ttbr0) {
+                    ++ttbr0_writes;
                     SelectSystemTranslationContext();
                 } else {
                     InvalidateSystemCode(lower);

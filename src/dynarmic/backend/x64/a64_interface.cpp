@@ -639,7 +639,21 @@ private:
         u64 bypasses = 0, reemission_promotions = 0;
         u64 failed_fetches = 0, changed_keys = 0, changed_bytes = 0;
         u64 soft_flushes = 0, hard_flushes = 0;
+        u64 lower_flushes = 0, page_flushes = 0;
+        u64 miss_ns = 0, replay_ns = 0, fetch_ns = 0, restore_ns = 0;
         size_t peak = 0;
+    };
+
+    static u64 MonoNs() {
+        timespec t{};
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        return u64(t.tv_sec) * u64{1000000000} + u64(t.tv_nsec);
+    }
+    struct MissTimer {
+        u64* acc;
+        u64 start;
+        explicit MissTimer(u64* a) : acc(a), start(a ? MonoNs() : 0) {}
+        ~MissTimer() { if (acc) *acc += MonoNs() - start; }
     };
 
     void ReportReplayProfile() const {
@@ -652,12 +666,17 @@ private:
                      " bypasses=%" PRIu64 " reemission_promotions=%" PRIu64
                      " failed_fetches=%" PRIu64 " changed_keys=%" PRIu64
                      " changed_bytes=%" PRIu64 " soft_flushes=%" PRIu64 " hard_flushes=%" PRIu64
-                     " entries=%zu peak=%zu capacity=%zu\n",
+                     " lower_flushes=%" PRIu64 " page_flushes=%" PRIu64 " ttbr0_writes=%" PRIu64
+                     " ttbr0_code_flushes=%" PRIu64 " miss_ns=%" PRIu64 " replay_ns=%" PRIu64
+                     " fetch_ns=%" PRIu64 " restore_ns=%" PRIu64 " entries=%zu peak=%zu capacity=%zu\n",
                      conf.processor_id, u64(now.tv_sec) * u64{1000000000} + u64(now.tv_nsec),
                      profile.misses, native_replays, profile.admissions, profile.replacements,
                      profile.evictions, profile.trained_admissions, profile.trained_replays,
                      profile.bypasses, profile.reemission_promotions, profile.failed_fetches, profile.changed_keys,
-                     profile.changed_bytes, profile.soft_flushes, profile.hard_flushes, native_blocks.size(), profile.peak, native_blocks.capacity());
+                     profile.changed_bytes, profile.soft_flushes, profile.hard_flushes, profile.lower_flushes,
+                     profile.page_flushes, jit_state.ttbr0_writes, jit_state.ttbr0_code_flushes, profile.miss_ns,
+                     profile.replay_ns, profile.fetch_ns, profile.restore_ns, native_blocks.size(), profile.peak,
+                     native_blocks.capacity());
     }
 
     CodePtr TryNativeBlock(IR::LocationDescriptor location) {
@@ -667,7 +686,11 @@ private:
         const auto desc = A64::LocationDescriptor(location);
         PhysicalIRKey key{0, desc.SetPC(0).UniqueHash(), 0, 0};
         std::array<u8, max_native_bytes> bytes;
-        if (!conf.physical_ir_fetch(conf.callbacks, desc.PC(), key, bytes.data(), entry.instructions.size())) {
+        const u64 fetch_start = profile_replay ? MonoNs() : 0;
+        const bool fetched = conf.physical_ir_fetch(conf.callbacks, desc.PC(), key, bytes.data(), entry.instructions.size());
+        const u64 fetch_end = profile_replay ? MonoNs() : 0;
+        if (profile_replay) profile.fetch_ns += fetch_end - fetch_start;
+        if (!fetched) {
             if (profile_replay) ++profile.failed_fetches;
             return nullptr;
         }
@@ -680,6 +703,7 @@ private:
             return nullptr;
         }
         emitter.RestoreSystemBlock(location, entry.block, entry.instructions.size());
+        if (profile_replay) profile.restore_ns += MonoNs() - fetch_end;
         slot->confirm();
         if (entry.trained) ++profile.trained_replays;
         ++native_replays;
@@ -916,7 +940,9 @@ private:
             }
             // Sample only active-map misses. Share CLOCK_MONOTONIC with the host workload markers.
             if (profile_replay && (++profile.misses & ((1u << 17) - 1)) == 0) ReportReplayProfile();
+            MissTimer miss_timer{profile_replay ? &profile.miss_ns : nullptr};
             if (!native_blocks.empty() && !emitter.aot_successors) {
+                MissTimer replay_timer{profile_replay ? &profile.replay_ns : nullptr};
                 if (const auto entry = TryNativeBlock(current_location)) return entry;
             }
             timespec t0;
@@ -1039,6 +1065,8 @@ private:
             using Range = boost::icl::discrete_interval<u64>;
             const bool suspend = jit_state.system_flush_pending == Flush::All && !invalidate_entire_cache && !native_blocks.empty();
             if (jit_state.system_flush_pending == Flush::All) invalidate_entire_cache = true;
+            if (profile_replay && jit_state.system_flush_pending == Flush::Page) ++profile.page_flushes;
+            if (profile_replay && jit_state.system_flush_pending == Flush::Lower) ++profile.lower_flushes;
             if (jit_state.system_flush_pending == Flush::Page) {
                 const u64 page = jit_state.system_flush_page;
                 invalid_cache_ranges.add(Range::closed(page, page + 4095));

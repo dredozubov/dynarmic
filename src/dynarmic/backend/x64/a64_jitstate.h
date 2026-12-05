@@ -118,6 +118,9 @@ struct A64JitState {
     bool tlbi_retires_lower_fetch = false;
     std::optional<u64> fetch_fault_pc;
     std::array<std::optional<u64>, 2> lower_code_ttbr0{};
+    // Diagnostic counters (read by the replay profile).
+    u64 ttbr0_writes = 0;
+    u64 ttbr0_code_flushes = 0;
 };
 
 #ifdef _MSC_VER
