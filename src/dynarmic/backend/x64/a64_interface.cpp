@@ -352,10 +352,6 @@ public:
     bool InvalidateSystemTranslations(bool lower_va = false, std::optional<u64> page = {}) {
         ASSERT(jit_state.system && !is_executing);
         auto& sys = *jit_state.system;
-        const bool precise_tlb = lower_va && page && (*page & 4095) == 0 && *page < (u64{1} << 48) &&
-                                 ((sys.tcr_el1 >> 14) & 3) == 0 && conf.invalidate_lower_tlb_page &&
-                                 conf.invalidate_lower_tlb_page(conf.callbacks, *page);
-        if (!precise_tlb) ++sys.translation_generation;
         // Without an operand the receiver needs a 48-bit TTBR0 window to
         // cover all possible issuers. A single page can be checked directly.
         const unsigned t0sz = sys.tcr_el1 & 63;
@@ -363,14 +359,25 @@ public:
                           (page ? (*page & 4095) == 0 && *page < (u64{1} << (64 - t0sz)) : t0sz == 16);
         const bool retain_upper = lower_va && fits && conf.system_split_ttbr &&
                                   (sys.sctlr_el1 & 1) && ((sys.tcr_el1 >> 14) & 3) == 0;
+        // The issuer's lower-VA conditions hold here too: retire only the page.
+        const bool precise_tlb = retain_upper && page && ((sys.tcr_el1 >> 59) & 1) == 0 &&
+                                 conf.invalidate_lower_tlb_page &&
+                                 conf.invalidate_lower_tlb_page(conf.callbacks, *page);
+        if (!precise_tlb) ++sys.translation_generation;
         const bool precise = retain_upper && conf.system_precise_lower_tlbi && !sys.lower_fetch_may_span_pages;
         jit_state.InvalidateSystemCode(retain_upper, precise ? page : std::nullopt);
         using Flush = A64JitState::CodeFlush;
         const auto retired = PerformRequestedCacheInvalidation(HaltReason::CacheInvalidation);
-        // This owner's generation advanced above and no fetch could intervene
-        // between that change and synchronous code retirement.
-        if (conf.system_precise_lower_tlbi && (retired == Flush::Lower || retired == Flush::All))
-            sys.lower_fetch_may_span_pages = false;
+        if (retired == Flush::Lower || retired == Flush::All) {
+            // Broad retirement expires every fetch fill, including unproven
+            // ones a precise TLB retire kept, before the flag can reset.
+            if (precise_tlb) {
+                ++sys.translation_generation;
+                if (sys.tlb) sys.tlb->Select(sys.translation_generation, jit_state.pstate_control);
+            }
+            // No fetch could intervene between that change and retirement.
+            if (conf.system_precise_lower_tlbi) sys.lower_fetch_may_span_pages = false;
+        }
         return page ? retired == Flush::Page : retired == Flush::Lower;
     }
 
